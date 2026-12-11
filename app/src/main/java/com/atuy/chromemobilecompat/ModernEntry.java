@@ -33,6 +33,7 @@ public final class ModernEntry extends XposedModule {
     private volatile ClassLoader latestClassLoader;
     private volatile ApplicationInfo latestApplicationInfo;
     private volatile boolean installed;
+    private volatile boolean stopped;
     private volatile boolean retryScheduled;
     private int retryCount;
 
@@ -96,36 +97,40 @@ public final class ModernEntry extends XposedModule {
     }
 
     private void scheduleRetry(long delayMs) {
-        if (installed || retryScheduled) {
+        if (installed || stopped || retryScheduled || retryCount >= MAX_RETRY_COUNT) {
             return;
         }
 
         retryScheduled = true;
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             retryScheduled = false;
-            if (installed) {
+            if (installed || stopped) {
                 return;
             }
 
             retryCount++;
             tryInstall("poll#" + retryCount);
 
-            if (!installed && retryCount < MAX_RETRY_COUNT) {
+            if (stopped || installed) return;
+            if (retryCount < MAX_RETRY_COUNT) {
                 scheduleRetry(RETRY_INTERVAL_MS);
             } else if (!installed) {
                 e("gave up installing full Chrome hooks after "
                         + retryCount + " retries");
+                finishFailure("Hook installation retry limit reached");
             }
         }, delayMs);
     }
 
     private synchronized void tryInstall(String phase) {
-        if (installed || !TARGET_PACKAGE.equals(processName)) {
+        if (installed || stopped || !TARGET_PACKAGE.equals(processName)) {
             return;
         }
 
         XposedBridge.attach(this);
 
+        Application app = currentApplication();
+        ChromeCompatibilityStatus.start(app);
         ClassLoader loader = resolveUsableClassLoader();
         if (loader == null) {
             d(phase + ": ChromeTabbedActivity not loadable yet");
@@ -133,7 +138,6 @@ public final class ModernEntry extends XposedModule {
             return;
         }
 
-        Application app = currentApplication();
         ApplicationInfo appInfo = latestApplicationInfo;
         if (appInfo == null && app != null) {
             appInfo = app.getApplicationInfo();
@@ -162,6 +166,9 @@ public final class ModernEntry extends XposedModule {
                 latestClassLoader = loader;
                 e(phase + ": full generic Chrome hooks confirmed"
                         + " guard=" + guard);
+                ChromeCompatibilityStatus.report(true, "", ChromeInputCompatibility.unresolvedHooks());
+            } else if (ChromeInitHook.isStructuralResolutionTerminal()) {
+                finishFailure("Chrome DEX structure changed");
             } else {
                 e(phase + ": hook install incomplete"
                         + " guard=" + guard
@@ -174,6 +181,15 @@ public final class ModernEntry extends XposedModule {
             log(Log.ERROR, null, phase + ": hook installation failed", t);
             scheduleRetry(RETRY_INTERVAL_MS);
         }
+    }
+
+    private void finishFailure(String fallback) {
+        if (stopped || installed) return;
+        stopped = true;
+        String detail = ChromeInitHook.coreHookFailure();
+        if (detail == null || detail.isEmpty()) detail = fallback;
+        e("Compatibility check failed: " + detail);
+        ChromeCompatibilityStatus.report(false, detail, ChromeInputCompatibility.unresolvedHooks());
     }
 
     private ClassLoader resolveUsableClassLoader() {
