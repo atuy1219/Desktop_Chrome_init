@@ -31,6 +31,18 @@ final class ChromeInputCompatibility {
 
     private ChromeInputCompatibility() {}
 
+    static String unresolvedHooks() {
+        String detail = "";
+        if (!desktopExperienceHooked || !editUrlProcessorHooked) {
+            detail = "Omnibox hook unavailable (fallback retained)";
+        }
+        if (!keyboardDebounceHooked) {
+            if (!detail.isEmpty()) detail += "; ";
+            detail += "IME debounce hook unavailable";
+        }
+        return detail;
+    }
+
     static synchronized void install(ClassLoader loader, ApplicationInfo appInfo) {
         if (loader == null) return;
         if (!desktopExperienceHooked || !editUrlProcessorHooked) {
