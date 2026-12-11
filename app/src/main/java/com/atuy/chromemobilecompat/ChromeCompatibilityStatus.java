@@ -88,9 +88,13 @@ final class ChromeCompatibilityStatus {
             if (!coreInstalled) {
                 pendingToast = "ChromeMobileCompat: Extensions hook failed";
             } else if (optional != null && !optional.isEmpty()) {
-                pendingToast = "ChromeMobileCompat: " + optional;
+                pendingToast = "ChromeMobileCompat: Omnibox/IME hook incomplete";
             }
-            if (dialog != null && dialog.isShowing()) dialog.setMessage(message());
+            try {
+                if (dialog != null && dialog.isShowing()) dialog.setMessage(message());
+            } catch (Throwable ignored) {
+                // Diagnostics must never crash Chrome.
+            }
             showPending();
         });
     }
