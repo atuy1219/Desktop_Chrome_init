@@ -41,6 +41,12 @@ jobs:
       - name: Verify committed Chromium share icons
         run: python3 tools/vendor_chromium_share_icons.py
 
+      - name: Verify Extensions coordinator resolver
+        run: |
+          D8="$(find "$ANDROID_HOME/build-tools" -name d8 -type f | sort -V | tail -1)"
+          test -x "$D8"
+          D8="$D8" python3 tools/test_extensions_resolver.py
+
       - name: Build signed release APK
         run: gradle :app:assembleRelease --stacktrace
 

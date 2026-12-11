@@ -2,6 +2,12 @@
 
 LSPosed compatibility module for using Desktop Chrome on Android phones with mobile Chrome UI and touch behavior while retaining desktop-only features such as extensions.
 
+## 0.5.10-coordinator-resolution (test only)
+
+- Match the Chromium 159/160 Extensions menu event, its ToolbarManager getter and the field written by toolbar initialization. For a renamed type, require the returned receiver to be used by the zero-argument menu call. The original high-confidence field-layout heuristic remains a fallback. Ambiguous source matches are rejected.
+- Recognize interface-typed coordinator fields at runtime. Do not turn a repeated failure into a permanent latch across different APK paths or class loaders; real package callbacks can try the new input.
+- The Chrome 160 retail APK and hardware behavior have not been verified. Test the Extensions menu on device before merging. Omnibox/IME fallbacks are unchanged.
+
 ## 0.5.9-native-action-size (test only)
 
 - Restore share/copy/edit artwork to mobile Chromium's intrinsic 24dp edge, centered without additional padding in the existing 48dp action columns. Applies to the native action path, overlay path and legacy card fallback.

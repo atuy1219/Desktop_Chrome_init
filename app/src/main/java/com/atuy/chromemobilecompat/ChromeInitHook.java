@@ -40,7 +40,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
     private static volatile ChromeDexResolver.Symbols resolvedSymbols;
     private static volatile Class<?> toolbarManagerClass;
 
-    private static final String BUILD_MARKER = "0.5.9-native-action-size";
+    private static final String BUILD_MARKER = "0.5.10-coordinator-resolution";
     private static final Object INSTALL_LOCK = new Object();
     private static volatile boolean attachBootstrapInstalled;
     private static volatile boolean emergencyMenuGuardInstalled;
@@ -50,6 +50,9 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
     private static volatile String coreHookFailure = "";
     private static volatile boolean structuralResolutionTerminal;
     private static String previousStructuralFailure;
+    private static ClassLoader structuralLoader;
+    private static String structuralBaseApk;
+    private static String[] structuralSplitApks;
     private static int repeatedStructuralFailures;
 
     static boolean isStructuralResolutionTerminal() {
@@ -297,9 +300,19 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
         installEmergencyExtensionsMenuGuard(classLoader, appInfo);
 
         synchronized (INSTALL_LOCK) {
-            if (featureHooksInstalled || structuralResolutionTerminal) {
-                return;
+            if (featureHooksInstalled) return;
+            if (structuralLoader != classLoader
+                    || !java.util.Objects.equals(structuralBaseApk, appInfo.sourceDir)
+                    || !java.util.Arrays.equals(structuralSplitApks, appInfo.splitSourceDirs)) {
+                structuralLoader = classLoader;
+                structuralBaseApk = appInfo.sourceDir;
+                structuralSplitApks = appInfo.splitSourceDirs == null
+                        ? null : appInfo.splitSourceDirs.clone();
+                structuralResolutionTerminal = false;
+                previousStructuralFailure = null;
+                repeatedStructuralFailures = 0;
             }
+            if (structuralResolutionTerminal) return;
 
             ChromeDexResolver.Symbols symbols;
             try {
@@ -1137,8 +1150,8 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                         field.setAccessible(true);
                         Object value = field.get(manager);
                         if (value != null
-                                && symbols.coordinatorClassName.equals(
-                                        value.getClass().getName())) {
+                                && symbols.coordinatorClassName.equals(field.getType().getName())
+                                && field.getType().isInstance(value)) {
                             return value;
                         }
                         break;

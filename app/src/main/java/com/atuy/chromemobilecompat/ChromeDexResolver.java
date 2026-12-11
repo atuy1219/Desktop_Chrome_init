@@ -52,6 +52,9 @@ final class ChromeDexResolver {
     private static final String LINEAR_LAYOUT = "Landroid/widget/LinearLayout;";
     private static final String EXTENSIONS_TOOLBAR_BRIDGE =
             "Lorg/chromium/chrome/browser/ui/extensions/ExtensionsToolbarBridge;";
+    private static final String EXTENSIONS_MENU_ACTION = "MobileMenuExtensionsMenu";
+    private static final String EXTENSIONS_COORDINATOR =
+            "Lorg/chromium/chrome/browser/toolbar/extensions/ExtensionsToolbarCoordinator;";
     private static final String TOOLBAR_TABLET =
             "Lorg/chromium/chrome/browser/toolbar/top/ToolbarTablet;";
     private static final String BUNDLE = "Landroid/os/Bundle;";
@@ -227,7 +230,11 @@ final class ChromeDexResolver {
             throw new IOException("Resolved ToolbarManager initializer has no code");
         }
 
-        FieldId coordinatorField =
+        // Chromium's ToolbarManager holds the interface, not necessarily the
+        // implementation whose private fields the legacy heuristic scores.
+        CoordinatorBinding binding = resolveSourceCoordinator(
+                toolbarDex, toolbarClass, initialize, classOwners);
+        FieldId coordinatorField = binding != null ? binding.field :
                 resolveCoordinatorField(toolbarDex, toolbarClass, classOwners);
 
         SupplierCandidate supplier = resolveExtensionSupplier(
@@ -243,7 +250,7 @@ final class ChromeDexResolver {
         MethodCandidate taskInitializer =
                 resolveChromeAndroidTaskInitializer(dexFiles);
 
-        MenuCandidate menu = resolveMenuHandler(
+        MenuCandidate menu = binding != null ? binding.menu : resolveMenuHandler(
                 dexFiles,
                 toolbar.ownerDescriptor,
                 coordinatorField);
@@ -522,6 +529,146 @@ final class ChromeDexResolver {
             descriptor = def.superDescriptor;
         }
         return null;
+    }
+
+    /**
+     * Match the Chromium menu action -> manager getter -> instance field.
+     * Require the same field to be populated by ToolbarManager initialization
+     * and the menu to call a zero-argument void method on the declared type
+     * (showExtensionsMenu), unless the exact source interface name survived.
+     * Do not infer an obfuscated field/method name or relax the old score.
+     */
+    private static CoordinatorBinding resolveSourceCoordinator(
+            DexFile managerDex, ClassDef manager, MethodDef initialize,
+            Map<String, DexFile> owners) throws IOException {
+        DexFile activityDex = owners.get(CHROME_TABBED_ACTIVITY);
+        if (activityDex == null) return null;
+        ClassDef activity = activityDex.classes.get(CHROME_TABBED_ACTIVITY);
+        short[] startupCode = managerDex.readCodeUnits(initialize.codeOffset);
+        CoordinatorBinding found = null;
+        for (MethodDef handler : activityDex.getDefinedMethods(activity)) {
+            MethodId handlerId = activityDex.methods[handler.methodIndex];
+            Proto proto = activityDex.protos[handlerId.protoIndex];
+            String[] p = proto.parameterDescriptors;
+            if ((handler.accessFlags & ACC_STATIC) != 0 || handler.codeOffset == 0
+                    || !BOOLEAN.equals(proto.returnDescriptor) || p.length != 4
+                    || !INT.equals(p[0]) || !BOOLEAN.equals(p[1]) || !BUNDLE.equals(p[2])
+                    || !isObjectDescriptor(p[3])
+                    || !methodReferencesString(activityDex, handler, EXTENSIONS_MENU_ACTION)) {
+                continue;
+            }
+            short[] code = activityDex.readCodeUnits(handler.codeOffset);
+            for (int i = 0; i < code.length;) {
+                int width = instructionWidth(code, i);
+                if (width <= 0 || i + width > code.length) break;
+                int opcode = code[i] & 0xff;
+                if (isInstanceInvoke(opcode)) {
+                    int index = code[i + 1] & 0xffff;
+                    if (index < activityDex.methods.length) {
+                        MethodId called = activityDex.methods[index];
+                        Proto cp = activityDex.protos[called.protoIndex];
+                        if (manager.descriptor.equals(called.ownerDescriptor)
+                                && cp.parameterDescriptors.length == 0
+                                && isObjectDescriptor(cp.returnDescriptor)
+                                && owners.containsKey(cp.returnDescriptor)) {
+                            MethodDef getter = managerDex.findDefinedMethod(
+                                    manager, called.name, cp.returnDescriptor, new String[0]);
+                            FieldId field = readTrivialObjectGetter(managerDex, getter,
+                                    manager.descriptor, cp.returnDescriptor);
+                            if (field != null && writesObjectField(managerDex, startupCode, field)
+                                    && (EXTENSIONS_COORDINATOR.equals(field.typeDescriptor)
+                                        || invokesVoidOnGetterResult(activityDex, code, i + width,
+                                                field.typeDescriptor))) {
+                                MenuCandidate menu = new MenuCandidate(handlerId.name, p[3], 0);
+                                if (found != null && (found.field != field
+                                        || !found.menu.methodName.equals(menu.methodName)
+                                        || !found.menu.fourthParameterDescriptor.equals(p[3]))) {
+                                    throw new IOException("Ambiguous source-linked Extensions coordinator");
+                                }
+                                found = new CoordinatorBinding(field, menu);
+                            }
+                        }
+                    }
+                }
+                i += width;
+            }
+        }
+        return found;
+    }
+
+    private static boolean isInstanceInvoke(int opcode) {
+        return ((opcode >= 0x6e && opcode <= 0x72) || (opcode >= 0x74 && opcode <= 0x78))
+                && opcode != 0x71 && opcode != 0x77;
+    }
+
+    private static FieldId readTrivialObjectGetter(
+            DexFile dex, MethodDef getter, String owner, String type) {
+        if (getter == null || getter.codeOffset == 0 || (getter.accessFlags & ACC_STATIC) != 0) {
+            return null;
+        }
+        short[] code = dex.readCodeUnits(getter.codeOffset);
+        // iget-object vA, vB, field@CCCC; return-object vAA
+        if (code.length != 3 || (code[0] & 0xff) != 0x54 || (code[2] & 0xff) != 0x11
+                || ((code[0] >>> 8) & 0xf) != ((code[2] >>> 8) & 0xff)
+                || ((code[0] >>> 12) & 0xf) != dex.readUShort(getter.codeOffset) - 1) {
+            return null;
+        }
+        int index = code[1] & 0xffff;
+        if (index >= dex.fields.length) return null;
+        FieldId field = dex.fields[index];
+        return owner.equals(field.ownerDescriptor) && type.equals(field.typeDescriptor)
+                ? field : null;
+    }
+
+    private static boolean writesObjectField(DexFile dex, short[] code, FieldId field) {
+        for (int i = 0; i < code.length;) {
+            int width = instructionWidth(code, i);
+            if (width <= 0 || i + width > code.length) break;
+            if ((code[i] & 0xff) == 0x5b && width == 2) { // iput-object
+                int index = code[i + 1] & 0xffff;
+                if (index < dex.fields.length && dex.fields[index] == field) return true;
+            }
+            i += width;
+        }
+        return false;
+    }
+
+    private static boolean invokesVoidOnGetterResult(
+            DexFile dex, short[] code, int i, String receiverType) {
+        if (i >= code.length || (code[i] & 0xff) != 0x0c) return false; // move-result-object
+        int register = (code[i++] >>> 8) & 0xff;
+        // R8 normally emits the call immediately. Accept only an intervening
+        // check-cast to the same type, not arbitrary register/control flow.
+        if (i + 1 < code.length && (code[i] & 0xff) == 0x1f
+                && ((code[i] >>> 8) & 0xff) == register) {
+            int typeIndex = code[i + 1] & 0xffff;
+            if (typeIndex >= dex.types.length || !receiverType.equals(dex.types[typeIndex])) {
+                return false;
+            }
+            i += 2;
+        }
+        if (i + 2 >= code.length) return false;
+        int op = code[i] & 0xff;
+        if (!isInstanceInvoke(op)) return false;
+        boolean range = op >= 0x74;
+        int count = range ? ((code[i] >>> 8) & 0xff) : ((code[i] >>> 12) & 0xf);
+        int receiver = code[i + 2] & (range ? 0xffff : 0xf);
+        int index = code[i + 1] & 0xffff;
+        if (count != 1 || receiver != register || index >= dex.methods.length) return false;
+        MethodId target = dex.methods[index];
+        Proto proto = dex.protos[target.protoIndex];
+        return receiverType.equals(target.ownerDescriptor)
+                && VOID.equals(proto.returnDescriptor) && proto.parameterDescriptors.length == 0;
+    }
+
+    private static final class CoordinatorBinding {
+        final FieldId field;
+        final MenuCandidate menu;
+
+        CoordinatorBinding(FieldId field, MenuCandidate menu) {
+            this.field = field;
+            this.menu = menu;
+        }
     }
 
     private static FieldId resolveCoordinatorField(

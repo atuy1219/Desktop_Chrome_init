@@ -10,8 +10,8 @@ android {
         applicationId = "com.atuy.chromemobilecompat"
         minSdk = 29
         targetSdk = 35
-        versionCode = 44
-        versionName = "0.5.9-native-action-size"
+        versionCode = 45
+        versionName = "0.5.10-coordinator-resolution"
         ndk { abiFilters += "arm64-v8a" }
     }
 

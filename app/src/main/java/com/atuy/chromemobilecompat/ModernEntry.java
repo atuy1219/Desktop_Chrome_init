@@ -123,7 +123,8 @@ public final class ModernEntry extends XposedModule {
     }
 
     private synchronized void tryInstall(String phase) {
-        if (installed || stopped || !TARGET_PACKAGE.equals(processName)) {
+        // 'stopped' ends polling, not real package lifecycle callbacks.
+        if (installed || !TARGET_PACKAGE.equals(processName)) {
             return;
         }
 
@@ -138,10 +139,9 @@ public final class ModernEntry extends XposedModule {
             return;
         }
 
-        ApplicationInfo appInfo = latestApplicationInfo;
-        if (appInfo == null && app != null) {
-            appInfo = app.getApplicationInfo();
-        }
+        ApplicationInfo appInfo = app != null && loader == app.getClassLoader()
+                ? app.getApplicationInfo() : latestApplicationInfo;
+        if (appInfo == null && app != null) appInfo = app.getApplicationInfo();
 
         XC_LoadPackage.LoadPackageParam compat =
                 new XC_LoadPackage.LoadPackageParam();
