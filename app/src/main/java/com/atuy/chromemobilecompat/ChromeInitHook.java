@@ -47,6 +47,19 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
     private static volatile boolean extensionSupplierBridgeInstalled;
     private static volatile boolean toolbarInitializationHookInstalled;
     private static volatile boolean featureHooksInstalled;
+    private static volatile String coreHookFailure = "";
+    private static volatile boolean structuralResolutionTerminal;
+    private static String previousStructuralFailure;
+    private static int repeatedStructuralFailures;
+
+    static boolean isStructuralResolutionTerminal() {
+        return structuralResolutionTerminal;
+    }
+
+    static String coreHookFailure() {
+        return coreHookFailure;
+    }
+
     private static volatile String lastRepairFailure = "repair not attempted";
 
     private static final ThreadLocal<Boolean> EXTENSIONS_ACTION =
@@ -219,6 +232,9 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                                 return;
                             }
 
+                            if (param.thisObject instanceof Application) {
+                                ChromeCompatibilityStatus.start((Application) param.thisObject);
+                            }
                             ClassLoader loader = context.getClassLoader();
                             if (loader == null) {
                                 loader = chromeClassLoader;
@@ -267,6 +283,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
         Application activeChrome = getCurrentApplication();
         if (activeChrome != null) {
             try {
+                ChromeCompatibilityStatus.start(activeChrome);
                 ChromeUiDiscovery.start(activeChrome);
             } catch (Throwable t) {
                 log("UI discovery unavailable: " + t.getClass().getSimpleName());
@@ -280,7 +297,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
         installEmergencyExtensionsMenuGuard(classLoader, appInfo);
 
         synchronized (INSTALL_LOCK) {
-            if (featureHooksInstalled) {
+            if (featureHooksInstalled || structuralResolutionTerminal) {
                 return;
             }
 
@@ -288,9 +305,29 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
             try {
                 symbols = ChromeDexResolver.resolve(appInfo);
                 resolvedSymbols = symbols;
+                previousStructuralFailure = null;
+                repeatedStructuralFailures = 0;
                 log(origin + ": DEX symbols resolved: "
                         + symbols.describe());
             } catch (Throwable t) {
+                coreHookFailure = t.getMessage() == null
+                        ? t.getClass().getSimpleName() : t.getMessage();
+                // A repeated semantic DEX mismatch in the real application
+                // is not a class-loader timing issue. Never lower thresholds.
+                if (activeChrome != null && t instanceof java.io.IOException
+                        && (coreHookFailure.startsWith("Could not structurally resolve ")
+                            || coreHookFailure.startsWith("Ambiguous "))) {
+                    if (coreHookFailure.equals(previousStructuralFailure)) {
+                        repeatedStructuralFailures++;
+                    } else {
+                        previousStructuralFailure = coreHookFailure;
+                        repeatedStructuralFailures = 1;
+                    }
+                    if (repeatedStructuralFailures >= 2) {
+                        structuralResolutionTerminal = true;
+                        log("Structural incompatibility confirmed; stopping repeated DEX scans");
+                    }
+                }
                 log(origin + ": full DEX symbol resolution failed; "
                         + "emergency menu guard remains active: "
                         + stackSummary(t));
@@ -306,6 +343,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                     extensionSupplierBridgeInstalled
                     && toolbarInitializationHookInstalled;
             if (!coreInstalled) {
+                coreHookFailure = "Extensions Supplier bridge or toolbar initializer unavailable";
                 log(origin + ": core Chrome feature hooks incomplete; "
                         + "supplierBridge="
                         + extensionSupplierBridgeInstalled
@@ -319,6 +357,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
             installTemporaryPopupDismissReconcile();
 
             featureHooksInstalled = true;
+            coreHookFailure = "";
             log(origin + ": full Chrome hooks installed");
         }
     }
