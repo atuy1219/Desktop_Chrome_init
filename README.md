@@ -2,6 +2,25 @@
 
 LSPosed compatibility module for using Desktop Chrome on Android phones with mobile Chrome UI and touch behavior while retaining desktop-only features such as extensions.
 
+## 0.6.1-devtools (test only)
+
+- For Chrome Desktop 160, enable its own **More tools → Developer tools** on phone-sized displays. The tablet override applies only while evaluating DevTools. The Chromium frontend feature and native DevTools policy still apply. No remote debugging port is opened.
+- Open **ChromeMobileCompat** from the launcher or the Xposed manager. The optional long-press switch suppresses the web page context menu from a finger long press (only Mojom `kLongPress` / `kLongTap`), but leaves text selection, right-click, keyboard and stylus menus alone. Both switches are persisted through the libxposed service. Force-stop Chrome after changing them.
+- Real device testing remains required for UI presentation, launcher/service integration on Vector, and the front end itself.
+
+## 0.6.0-fingerprints (test only)
+
+- Validated selectors for Chrome Desktop 160.0.8195.35 (819503574). No version-specific obfuscated symbol mappings.
+- One DexKit 2.3.1 index for the browser process install pass, across base and all installed APK splits. Removes the bespoke DEX parser. Disk cache keys include package version, APK identity and split set, fingerprint schema; DEX ZIP checksums are recorded on cold fills. On warm starts cached descriptors are bound and verified before use.
+- Extensions menu/core, popup, Omnibox, IME and Favicon use separate selectors and status. The inlined IME override only affects the exact flag receiver. Startup retries use actual Application/Activity loader events, not a timer.
+- This is not an Android device test. See [selectors, dependencies and test scope](docs/fingerprint-migration.md).
+
+## 0.5.10-coordinator-resolution (test only)
+
+- Match the Chromium 159/160 Extensions menu event, its ToolbarManager getter and the field written by toolbar initialization. For a renamed type, require the returned receiver to be used by the zero-argument menu call. The original high-confidence field-layout heuristic remains a fallback. Ambiguous source matches are rejected.
+- Recognize interface-typed coordinator fields at runtime. Do not turn a repeated failure into a permanent latch across different APK paths or class loaders; real package callbacks can try the new input.
+- The Chrome 160 retail APK and hardware behavior have not been verified. Test the Extensions menu on device before merging. Omnibox/IME fallbacks are unchanged.
+
 ## 0.5.9-native-action-size (test only)
 
 - Restore share/copy/edit artwork to mobile Chromium's intrinsic 24dp edge, centered without additional padding in the existing 48dp action columns. Applies to the native action path, overlay path and legacy card fallback.
@@ -56,35 +75,8 @@ su -c 'grep -rhF "com.atuy.chromemobilecompat:" /data/adb/lspd/log | tail -n 150
 
 ## Compatibility model
 
-The module no longer carries a table of R8-obfuscated Chrome symbols.
+Fingerprint queries prove identity by signatures, stable Chromium semantics and cross-method relationships. Candidates must be unique; no scores are used as the selection criterion. Public Android lifecycle and JNI-exported APIs remain explicit dependencies. Missing optional UI adaptations leave the existing fallback in place.
 
-At process startup it reads the installed Chrome DEX files and resolves the required internals from structural signatures:
-
-- ToolbarManager from its `initializeWithNative`-shaped method and stable Chromium field types;
-- the Extensions coordinator field from the coordinator object's stable Chromium/Android field types;
-- the synthetic Extensions `Supplier` from the object construction inside ToolbarManager initialization;
-- the Extensions menu handler from its method signature and its reference to the resolved coordinator field.
-
-This means ordinary R8 renames such as:
-
-```text
-hns -> jns -> gvs -> ...
-rr9 -> ku9 -> ...
-J1  -> L1  -> ...
-a3  -> d3  -> ...
-ums -> wms -> bus -> ...
-```
-
-do not require a module update.
-
-Verified structurally against:
-
-- Chrome 153.0.8010.49 / 801004974
-- Chrome 153.0.8010.52 / 801005274
-- Chrome 153.0.8010.53 / 801005374
-- Chrome 154.0.8037.57 / 803705774
-
-Chrome 155/156 and later are intended to work without new mappings as long as Chromium keeps the same underlying Extensions/Toolbar architecture. A semantic Chromium refactor can still require a module change; no implementation can guarantee compatibility with arbitrary future code changes.
 
 ## Temporary toolbar action cleanup (0.4.15)
 

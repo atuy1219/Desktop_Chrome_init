@@ -2,7 +2,6 @@ package com.atuy.chromemobilecompat;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
-import android.content.pm.ApplicationInfo;
 import android.content.res.Configuration;
 import android.util.Log;
 
@@ -26,46 +25,32 @@ final class ChromeInputCompatibility {
     private static volatile boolean editUrlProcessorHooked;
     private static final ThreadLocal<Integer> EDIT_URL_DEPTH = new ThreadLocal<>();
     private static volatile boolean keyboardDebounceHooked;
-    private static ChromeDexResolver.OmniboxSymbols resolvedOmnibox;
-    private static boolean dexResolutionAttempted;
 
     private ChromeInputCompatibility() {}
 
-    static synchronized void install(ClassLoader loader, ApplicationInfo appInfo) {
-        if (loader == null) return;
-        if (!desktopExperienceHooked || !editUrlProcessorHooked) {
-            try {
-                Method capability, eligibility;
-                try {
-                    Class<?> cls = Class.forName(
-                            "org.chromium.components.omnibox.OmniboxCapabilities", false, loader);
-                    capability = cls.getDeclaredMethod("hasDesktopExperience", Context.class);
-                    Class<?> processor = Class.forName(
-                            "org.chromium.chrome.browser.omnibox.suggestions.editurl.EditUrlSuggestionProcessor",
-                            false, loader);
-                    Class<?> match = Class.forName(
-                            "org.chromium.components.omnibox.AutocompleteMatch", false, loader);
-                    eligibility = processor.getDeclaredMethod("doesProcessSuggestion", match, int.class);
-                } catch (ReflectiveOperationException missing) {
-                    if (resolvedOmnibox == null && !dexResolutionAttempted && appInfo != null) {
-                        dexResolutionAttempted = true;
-                        resolvedOmnibox = ChromeDexResolver.resolveOmnibox(appInfo);
-                    }
-                    if (resolvedOmnibox == null) throw missing;
-                    ChromeDexResolver.OmniboxSymbols s = resolvedOmnibox;
-                    capability = Class.forName(s.capabilityClass, false, loader)
-                            .getDeclaredMethod(s.capabilityMethod, Context.class);
-                    eligibility = Class.forName(s.processorClass, false, loader)
-                            .getDeclaredMethod(s.processorMethod,
-                                    Class.forName(s.matchClass, false, loader), int.class);
-                    log("Omnibox DEX symbols resolved: " + capability + " / " + eligibility);
-                }
-                if (capability.getReturnType() != boolean.class
-                        || !java.lang.reflect.Modifier.isStatic(capability.getModifiers())
-                        || eligibility.getReturnType() != boolean.class
-                        || java.lang.reflect.Modifier.isStatic(eligibility.getModifiers())) {
-                    throw new IllegalStateException("Omnibox signature mismatch");
-                }
+    static synchronized void install(PatchRuntime runtime) {
+        installOmnibox(runtime);
+        installIme(runtime);
+    }
+
+    private static void installOmnibox(PatchRuntime runtime) {
+        String id = PatchFingerprints.OMNIBOX;
+        if (desktopExperienceHooked && editUrlProcessorHooked) return;
+        var targets = runtime.resolve(id, PatchFingerprints::omnibox, hits -> {
+            Method eligibility = runtime.method(hits, "eligibility", false);
+            Method capability = runtime.method(hits, "capability", true);
+            if (eligibility.getReturnType() != boolean.class || capability.getReturnType() != boolean.class
+                    || eligibility.getParameterCount() != 2
+                    || eligibility.getParameterTypes()[1] != int.class
+                    || capability.getParameterCount() != 1
+                    || capability.getParameterTypes()[0] != Context.class) {
+                throw new NoSuchMethodException("invalid Omnibox method signatures");
+            }
+        });
+        if (targets == null) return;
+        try {
+            Method eligibility = runtime.method(targets, "eligibility", false);
+            Method capability = runtime.method(targets, "capability", true);
                 if (!editUrlProcessorHooked) {
                     XposedBridge.hookMethod(eligibility, new XC_MethodHook() {
                         @Override
@@ -99,35 +84,60 @@ final class ChromeInputCompatibility {
                     });
                     desktopExperienceHooked = true;
                 }
-                log("Scoped Omnibox compatibility hooks installed");
-            } catch (Throwable t) {
-                log("Omnibox compatibility unresolved; no broad capability override: " + t);
-            }
+            ChromeCompatibilityStatus.patch(id, "対応済み");
+            log("Scoped Omnibox compatibility hooks installed");
+        } catch (Throwable t) {
+            ChromeCompatibilityStatus.patch(id, "Hook失敗");
+            log("Omnibox compatibility unresolved; no broad capability override: " + t);
         }
+    }
 
-        if (!keyboardDebounceHooked) {
-            try {
-                Class<?> cls = Class.forName(
-                        "org.chromium.components.omnibox.OmniboxFeatures",
-                        false, loader);
-                Method method = cls.getDeclaredMethod("isDebounceKeyboardVisibilityEnabled");
-                XposedBridge.hookMethod(method, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        Context context = ChromeInitHook.getCurrentChromeApplicationForInputFix();
-                        if (!shouldApplyFix(context)) return;
-                        // Use actual IME requests instead of relying on the
-                        // 150-ms SHOWN/HIDDEN state machine. In unsupported
-                        // desktop-on-phone setups that state can go stale when
-                        // the IME/window focus moves unexpectedly.
+    private static void installIme(PatchRuntime runtime) {
+        String id = PatchFingerprints.IME;
+        if (keyboardDebounceHooked) return;
+        var targets = runtime.resolve(id, PatchFingerprints::ime, hits -> {
+            boolean global = !hits.containsKey("flag");
+            Method accessor = runtime.method(hits, "accessor", global);
+            if (accessor.getReturnType() != boolean.class || accessor.getParameterCount() != 0) {
+                throw new NoSuchMethodException("IME flag signature");
+            }
+            if (!global && runtime.field(hits, "flag", true).getType() != accessor.getDeclaringClass()) {
+                throw new NoSuchFieldException("IME flag receiver mismatch");
+            }
+        });
+        if (targets == null) return;
+        try {
+            boolean global = !targets.containsKey("flag");
+            Method accessor = runtime.method(targets, "accessor", global);
+            java.lang.reflect.Field flag = global ? null : runtime.field(targets, "flag", true);
+            if (flag != null) flag.setAccessible(true);
+            XposedBridge.hookMethod(accessor, new XC_MethodHook() {
+                private volatile Object exactFlag;
+
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    // The inlined form shares the flag accessor with other features.
+                    // Only the one resolved feature object may be overridden.
+                    if (flag != null) {
+                        try {
+                            Object exact = exactFlag;
+                            if (exact == null) {
+                                exact = flag.get(null);
+                                if (exact != null) exactFlag = exact;
+                            }
+                            if (exact == null || exact != param.thisObject) return;
+                        } catch (Throwable ignored) { return; }
+                    }
+                    if (shouldApplyFix(ChromeInitHook.getCurrentChromeApplicationForInputFix())) {
                         param.setResult(false);
                     }
-                });
-                keyboardDebounceHooked = true;
-                log("Omnibox IME debounce compatibility hook installed");
-            } catch (Throwable t) {
-                log("Omnibox IME debounce hook unavailable: " + t);
-            }
+                }
+            });
+            keyboardDebounceHooked = true;
+            ChromeCompatibilityStatus.patch(id, "対応済み");
+            log("Omnibox IME debounce compatibility hook installed");
+        } catch (Throwable t) {
+            ChromeCompatibilityStatus.patch(id, "Hook失敗");
+            log("Omnibox IME debounce hook unavailable: " + t);
         }
     }
 
