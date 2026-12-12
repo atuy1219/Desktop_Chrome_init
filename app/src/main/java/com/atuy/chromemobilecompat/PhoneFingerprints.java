@@ -20,7 +20,7 @@ final class PhoneFingerprints {
     static final String TABLET = "org.chromium.ui.base.DeviceFormFactor";
     static final String ACTIVITY = "android.app.Activity", ANDROID_CONTEXT = "android.content.Context";
     static final String MENU_ACTION = "MobileMenuDevTools";
-    static final int LONG_PRESS = 5; // ui/base/mojom/menu_source_type.mojom, not a resource ID.
+    static final int LONG_PRESS = 5, LONG_TAP = 6; // ui/base/mojom/menu_source_type.mojom, not a resource ID.
 
     private PhoneFingerprints() {}
 

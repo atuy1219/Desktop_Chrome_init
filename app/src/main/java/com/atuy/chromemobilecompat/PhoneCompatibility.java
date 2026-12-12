@@ -162,8 +162,11 @@ final class PhoneCompatibility {
             handles.add(XposedBridge.hookMethod(runtime.method(targets,"create",true),new XC_MethodHook() {
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     Object params = param.getResult();
-                    if (params != null && Integer.valueOf(PhoneFingerprints.LONG_PRESS).equals(param.args[15]))
+                    Object source = param.args[15];
+                    if (params != null && (Integer.valueOf(PhoneFingerprints.LONG_PRESS).equals(source)
+                            || Integer.valueOf(PhoneFingerprints.LONG_TAP).equals(source))) {
                         touch.put(params, Boolean.TRUE);
+                    }
                 }
             }));
             deoptimize(show);
