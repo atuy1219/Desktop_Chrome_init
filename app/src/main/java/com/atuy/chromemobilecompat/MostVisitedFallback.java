@@ -1,6 +1,7 @@
 package com.atuy.chromemobilecompat;
 
 import android.app.Activity;
+import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
