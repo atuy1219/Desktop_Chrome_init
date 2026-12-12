@@ -13,6 +13,8 @@ public class FingerprintProbe {
             inspect("ime", PatchFingerprints::ime, bridge);
             inspect("favicon", PatchFingerprints::favicon, bridge);
             inspect("popup", PatchFingerprints::popup, bridge);
+            inspect("devtools", PhoneFingerprints::devtools, bridge);
+            inspect("touchContext", PhoneFingerprints::touchContext, bridge);
         }
     }
     private static void inspect(String id, PatchFingerprints.Search query,

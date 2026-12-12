@@ -40,7 +40,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
     private static volatile ExtensionSymbols resolvedSymbols;
     private static volatile Class<?> toolbarManagerClass;
 
-    private static final String BUILD_MARKER = "0.6.0-fingerprints";
+    private static final String BUILD_MARKER = "0.6.1-devtools";
     private static final Object INSTALL_LOCK = new Object();
     private static volatile boolean attachBootstrapInstalled;
     private static volatile boolean emergencyMenuGuardInstalled;
@@ -289,6 +289,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                     }
                 }
                 ChromeInputCompatibility.install(runtime);
+                PhoneCompatibility.install(runtime);
                 try {
                     ChromeUiDiscovery.start(runtime);
                     CurrentPageCardFix.install();

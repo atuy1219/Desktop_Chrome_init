@@ -29,7 +29,8 @@ final class ChromeCompatibilityStatus {
     private static final java.util.Map<String, String> states = new java.util.LinkedHashMap<>();
     static {
         for (String name : new String[]{PatchFingerprints.GUARD, PatchFingerprints.CORE,
-                PatchFingerprints.POPUP, PatchFingerprints.OMNIBOX, PatchFingerprints.IME, PatchFingerprints.FAVICON}) {
+                PatchFingerprints.POPUP, PatchFingerprints.OMNIBOX, PatchFingerprints.IME, PatchFingerprints.FAVICON,
+                PhoneFingerprints.DEVTOOLS, PhoneFingerprints.CONTEXT}) {
             states.put(name, "解析中");
         }
     }

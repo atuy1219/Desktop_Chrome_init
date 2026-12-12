@@ -23,6 +23,7 @@ public final class ModernEntry extends XposedModule {
         if (!TARGET.equals(processName)) return;
         XposedBridge.attach(this);
         PatchRuntime.setModule(getModuleApplicationInfo());
+        PhoneCompatibility.setModule(this);
         try { OmniboxIcons.initialize(getModuleApplicationInfo()); }
         catch (Throwable t) { XposedBridge.log("Omnibox asset initialization failed: " + t); }
         try { ChromeNativeProbe.start(getModuleApplicationInfo(), "module-loaded"); }

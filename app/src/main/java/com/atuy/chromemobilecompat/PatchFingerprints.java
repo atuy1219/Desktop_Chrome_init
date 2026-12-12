@@ -18,7 +18,7 @@ import java.util.Map;
 
 /** Chrome source semantics only. No R8 names, resource numbers, or version tables. */
 final class PatchFingerprints {
-    static final int SCHEMA = 2;
+    static final int SCHEMA = 3;
     static final String GUARD = "Extensions guard";
     static final String CORE = "Extensions";
     static final String OMNIBOX = "Omnibox";
