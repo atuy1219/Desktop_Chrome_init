@@ -1,8 +1,6 @@
 package com.atuy.chromemobilecompat;
 
 import android.app.Activity;
-import android.content.Context;
-import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
@@ -18,7 +16,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.lang.reflect.*;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.lang.ref.WeakReference;
+import com.atuy.chromemobilecompat.compat.XC_MethodHook;
 import java.util.function.BooleanSupplier;
 import com.atuy.chromemobilecompat.compat.XposedBridge;
 
@@ -27,95 +26,106 @@ final class MostVisitedFallback {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final int MAX_SITES = 6;
     private static final long SNAPSHOT_AGE_MS = 15 * 60 * 1000L;
-    private static boolean callbackHooked;
-    private static volatile Field sourceField;
-    private static java.lang.ref.WeakReference<Object> capturedProfile =
-            new java.lang.ref.WeakReference<>(null);
+    private static final String GURL = "org.chromium.url.GURL";
+    private static final int MAX_PENDING = 128;
+    private static volatile boolean callbackHooked;
+    // Use object identity, never equals(): a promoted tile can share a URL
+    // with a personal tile. The queue holds only weak references.
+    private static final ArrayDeque<WeakReference<Object>> personal = new ArrayDeque<>();
+    private static WeakReference<Object> capturedProfile = new WeakReference<>(null);
     private static List<Site> captured = Collections.emptyList();
     private static long capturedAt;
 
-    static boolean captureReady(){return callbackHooked && sourceField!=null;}
+    static boolean captureReady() { return callbackHooked; }
 
-    static void installNamedCapture(ClassLoader loader) {
-        try {
-            installCapture(loader,
-                    "org.chromium.chrome.browser.suggestions.mostvisited.MostVisitedSitesBridge",
-                    "onURLsAvailable",
-                    "org.chromium.chrome.browser.suggestions.SiteSuggestion","source");
-        }catch(Throwable ignored){}
+    record Binding(Method factory, Method callback, Field observer, Field delegate, Field link, Field profile) {}
+
+    static Binding bind(PatchRuntime runtime, Map<String, String> targets) throws Exception {
+        var factory = runtime.method(targets, "factory", true);
+        var callback = runtime.method(targets, "callback", false);
+        var observer = runtime.field(targets, "observer", false);
+        var delegate = runtime.field(targets, "delegate", false);
+        var link = runtime.field(targets, "link", false);
+        var profile = runtime.field(targets, "profile", false);
+        if (observer.getDeclaringClass() != callback.getDeclaringClass()
+                || delegate.getDeclaringClass() != observer.getType()
+                || link.getDeclaringClass() != delegate.getType()
+                || profile.getDeclaringClass() != delegate.getType()
+                || link.getType() != callback.getDeclaringClass()
+                || !ExtraUiFingerprints.PROFILE.equals(profile.getType().getName()))
+            throw new NoSuchFieldException("NTP profile backreference");
+        for (Field field : List.of(observer, delegate, link, profile)) field.setAccessible(true);
+        validate(factory, callback);
+        return new Binding(factory, callback, observer, delegate, link, profile);
     }
 
-    static synchronized void installCapture(ClassLoader loader,String owner,String method,
-            String siteClass,String source) {
-        try {
-            Class<?> cls=Class.forName(siteClass,false,loader);
-            Field field=cls.getDeclaredField(source);
-            if(field.getType()!=int.class || Modifier.isStatic(field.getModifiers()))return;
-            field.setAccessible(true);
-            sourceField=field;
-            if(callbackHooked)return;
-            Class<?> bridge=Class.forName(owner,false,loader);
-            Method callback=bridge.getDeclaredMethod(method,boolean.class,List.class);
-            if(Modifier.isStatic(callback.getModifiers()) || callback.getReturnType()!=void.class)return;
-            XposedBridge.hookMethod(callback,new com.atuy.chromemobilecompat.compat.XC_MethodHook(){
-                @Override protected void beforeHookedMethod(MethodHookParam param){
-                    // The live NTP observer has a delegate with both the
-                    // current Profile and a backreference to this very bridge.
-                    // Do not assign a callback to whichever tab is focused.
-                    if(!(param.args[1] instanceof List))return;
-                    capture(param.thisObject,(List<?>)param.args[1]);
-                }
-            });
-            callbackHooked=true;
-            XposedBridge.log("Most visited: native NTP callback hook installed");
-        }catch(Throwable failure){XposedBridge.log("Most visited callback unavailable",failure);}
+    private static void validate(Method factory, Method callback) throws NoSuchMethodException {
+        var args = factory.getParameterTypes();
+        var result = factory.getReturnType();
+        if (factory.getDeclaringClass() != callback.getDeclaringClass()
+                || !Modifier.isStatic(factory.getModifiers()) || args.length != 5
+                || args[0] != String.class || !GURL.equals(args[1].getName())
+                || args[2] != int.class || args[3] != int.class || args[4] != int.class
+                || result.isPrimitive()
+                || Modifier.isStatic(callback.getModifiers()) || callback.getReturnType() != void.class
+                || !Arrays.equals(callback.getParameterTypes(), new Class<?>[]{boolean.class, List.class}))
+            throw new NoSuchMethodException("NTP callbacks");
+        result.getDeclaredConstructor(args);
     }
 
-    private static Object profileFromBridge(Object bridge) throws Exception{
-        Object found=null;
-        for(Field observerField:bridge.getClass().getDeclaredFields()){
-            if(Modifier.isStatic(observerField.getModifiers()) || observerField.getType().isPrimitive()
-                    || observerField.getType().getName().startsWith("java."))continue;
-            observerField.setAccessible(true);
-            Object observer=observerField.get(bridge);
-            if(observer==null)continue;
-            for(Field delegateField:observer.getClass().getDeclaredFields()){
-                if(Modifier.isStatic(delegateField.getModifiers()) || delegateField.getType().isPrimitive()
-                        || delegateField.getType().getName().startsWith("java.")
-                        || delegateField.getType().getName().startsWith("android."))continue;
-                Object delegate;
-                try{delegateField.setAccessible(true);delegate=delegateField.get(observer);}
-                catch(Throwable ignored){continue;}
-                if(delegate==null)continue;
-                Object profile=null;
-                boolean sameBridge=false;
-                for(Field f:delegate.getClass().getDeclaredFields()){
-                    if(Modifier.isStatic(f.getModifiers()))continue;
-                    if(f.getType()==bridge.getClass()){
-                        f.setAccessible(true);sameBridge|=f.get(delegate)==bridge;
+    static synchronized void installCapture(Binding binding) throws Throwable {
+        if (callbackHooked) return;
+        var factoryHook = XposedBridge.hookMethod(binding.factory(), new XC_MethodHook() {
+            @Override protected void afterHookedMethod(MethodHookParam param) {
+                // Chromium SiteSuggestion(title, url, titleSource, source, section).
+                // Only TileSource.TOP_SITES (0), captured at the JNI factory.
+                Object result = param.getResult();
+                if (result != null && Integer.valueOf(0).equals(param.args[3])) {
+                    synchronized (personal) {
+                        if (personal.size() >= MAX_PENDING) personal.removeFirst();
+                        personal.addLast(new WeakReference<>(result));
                     }
-                    if("org.chromium.chrome.browser.profiles.Profile".equals(f.getType().getName())){
-                        f.setAccessible(true);profile=f.get(delegate);
-                    }
-                }
-                if(sameBridge && profile!=null){
-                    if(found!=null && found!=profile)return null;
-                    found=profile;
                 }
             }
+        });
+        try {
+            XposedBridge.hookMethod(binding.callback(), new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    if (param.args[1] instanceof List<?> list) capture(binding, param.thisObject, list);
+                }
+            });
+            callbackHooked = true;
+            XposedBridge.log("Most visited: native NTP callback installed");
+        } catch (Throwable error) {
+            factoryHook.unhook();
+            throw error;
         }
-        return found;
     }
 
-    private static void capture(Object bridge,List<?> list){
-        try{
-            Object profile=profileFromBridge(bridge);
+    private static boolean personalSite(Object item) {
+        synchronized (personal) {
+            for (var it = personal.iterator(); it.hasNext();) {
+                var current = it.next().get();
+                if (current == null) it.remove();
+                else if (current == item) return true;
+            }
+            return false;
+        }
+    }
+
+    private static void capture(Binding binding, Object bridge, List<?> list) {
+        try {
+            Object observer = binding.observer().get(bridge);
+            if (observer == null) return;
+            Object delegate = binding.delegate().get(observer);
+            if (delegate == null || binding.link().get(delegate) != bridge) return;
+            Object profile = binding.profile().get(delegate);
             if(profile==null || !Boolean.FALSE.equals(profile.getClass()
                     .getMethod("isOffTheRecord").invoke(profile)))return;
             List<Site> sites=new ArrayList<>();
             Set<String> seen=new HashSet<>();
             for(Object item:list){
-                Site site=site(item,null,null);
+                Site site=site(item);
                 if(site!=null && seen.add(site.url))sites.add(site);
                 if(sites.size()>=MAX_SITES)break;
             }
@@ -130,8 +140,11 @@ final class MostVisitedFallback {
     }
 
     private static synchronized List<Site> snapshot(Object profile){
-        if(capturedProfile.get()!=profile || android.os.SystemClock.elapsedRealtime()-capturedAt
-                > SNAPSHOT_AGE_MS)return Collections.emptyList();
+        if (capturedProfile.get() == null || android.os.SystemClock.elapsedRealtime()-capturedAt > SNAPSHOT_AGE_MS) {
+            captured = Collections.emptyList();
+            capturedProfile.clear();
+        }
+        if (capturedProfile.get() != profile) return Collections.emptyList();
         return new ArrayList<>(captured);
     }
     private static final class Site {
@@ -154,145 +167,48 @@ final class MostVisitedFallback {
     }
     static void request(Activity activity, ViewGroup dropdown, Object tab, TextView bar,
             LinearLayout destination, BooleanSupplier active, Runnable onChanged) {
-        if (tab == null || !active.getAsBoolean() || nativePresent(dropdown)) return;
-        Object bridge = null;
-        Method destroy = null;
+        if (!captureReady() || tab == null || !active.getAsBoolean() || nativePresent(dropdown)) return;
         try {
-            ClassLoader loader = tab.getClass().getClassLoader();
-            String name = ExtraUiCompatibility.mostVisitedClass;
-            Class<?> owner = Class.forName(name != null ? name :
-                    "org.chromium.chrome.browser.suggestions.mostvisited.MostVisitedSitesBridge",
-                    false, loader);
-            Class<?> profileType = Class.forName(ExtraUiCompatibility.profileClass != null
-                    ? ExtraUiCompatibility.profileClass :
-                    "org.chromium.chrome.browser.profiles.Profile", false, loader);
-            Method profileGetter = null;
-            for (Method m : tab.getClass().getMethods()) {
-                if (Modifier.isStatic(m.getModifiers()) || m.getParameterCount()!=0
-                        || m.getReturnType()!=profileType) continue;
-                if ("getProfile".equals(m.getName())) {profileGetter=m;break;}
-                if (profileGetter!=null) return;
-                profileGetter=m;
-            }
-            if (profileGetter==null) return;
-            profileGetter.setAccessible(true);
-            Object profile=profileGetter.invoke(tab);
-            if (profile==null) return;
-            List<Site> saved=snapshot(profile);
-            if(!saved.isEmpty()){
-                render(activity,dropdown,tab,bar,destination,saved,active);
-                onChanged.run();
-                XposedBridge.log("Most visited fallback: reused local NTP tiles="+saved.size());
-                return;
-            }
-            Method observe=null, score=null;
-            List<Method> cleanup=new ArrayList<>();
-            for (Method m:owner.getDeclaredMethods()) {
-                Class<?>[] p=m.getParameterTypes();
-                if (Modifier.isStatic(m.getModifiers())) continue;
-                if (m.getReturnType()==void.class && p.length==2 && p[0].isInterface() && p[1]==int.class) {
-                    boolean list=false, icon=false;
-                    for (Method cb:p[0].getMethods()) {
-                        Class<?>[] cp=cb.getParameterTypes();
-                        if (cb.getReturnType()!=void.class) continue;
-                        list |= cp.length==2 && cp[0]==boolean.class && List.class.isAssignableFrom(cp[1]);
-                        icon |= cp.length==1 && "org.chromium.url.GURL".equals(cp[0].getName());
-                    }
-                    if (list && icon) { if(observe!=null)return; observe=m; }
-                }
-                if (m.getReturnType()==void.class && p.length==0) {
-                    cleanup.add(m);
-                    if ("destroy".equals(m.getName())) destroy=m;
-                }
-                if (m.getReturnType()==double.class && p.length==1 &&
-                        "org.chromium.url.GURL".equals(p[0].getName())) {
-                    if(score!=null)return; score=m;
-                }
-            }
-            if(destroy==null && cleanup.size()==1) destroy=cleanup.get(0);
-            if(observe==null || destroy==null) {
-                XposedBridge.log("Most visited: bridge methods inlined; waiting for native NTP callback");
-                return;
-            }
-            Constructor<?> ctor=owner.getDeclaredConstructor(profileType);
-            ctor.setAccessible(true);
-            observe.setAccessible(true);
-            destroy.setAccessible(true);
-            if(score!=null)score.setAccessible(true);
-            bridge=ctor.newInstance(profile);
-            final Object instance=bridge;
-            final Method releaseMethod=destroy, scoreMethod=score;
-            final AtomicBoolean closed=new AtomicBoolean();
-            Runnable release=()->{
-                if(!closed.compareAndSet(false,true))return;
-                try {releaseMethod.invoke(instance);}catch(Throwable ignored){}
-            };
-            destination.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
-                @Override public void onViewAttachedToWindow(View v){}
-                @Override public void onViewDetachedFromWindow(View v){release.run();}
-            });
-            Class<?> cb=observe.getParameterTypes()[0];
-            Object observer=Proxy.newProxyInstance(cb.getClassLoader(),new Class<?>[]{cb},(proxy,m,args)->{
-                if(m.getDeclaringClass()==Object.class){
-                    if("hashCode".equals(m.getName()))return System.identityHashCode(proxy);
-                    if("equals".equals(m.getName()))return proxy==args[0];
-                    return "ChromeMobileCompat most visited observer";
-                }
-                if(args!=null && args.length==2 && args[1] instanceof List){
-                    List<?> list=new ArrayList<>((List<?>)args[1]);
-                    MAIN.post(()->{
-                        if(closed.get() || !active.getAsBoolean() || !destination.isAttachedToWindow()
-                                || nativePresent(dropdown)){release.run();return;}
-                        List<Site> sites=new ArrayList<>();
-                        Set<String> seen=new HashSet<>();
-                        for(Object item:list){
-                            Site site=site(item,instance,scoreMethod);
-                            if(site!=null && seen.add(site.url))sites.add(site);
-                            if(sites.size()>=MAX_SITES)break;
-                        }
-                        release.run();
-                        if(!sites.isEmpty()){
-                            render(activity,dropdown,tab,bar,destination,sites,active);
-                            onChanged.run();
-                            XposedBridge.log("Most visited fallback: rows="+sites.size());
-                        }
-                    });
-                }
-                return null;
-            });
-            observe.invoke(instance,observer,MAX_SITES);
-            MAIN.postDelayed(release,3000);
-        } catch(Throwable e) {
-            if(bridge!=null && destroy!=null)try{destroy.invoke(bridge);}catch(Throwable ignored){}
-            XposedBridge.log("Most visited fallback unavailable",e);
+            Method getter = tab.getClass().getMethod("getProfile");
+            if (!ExtraUiFingerprints.PROFILE.equals(getter.getReturnType().getName())) return;
+            Object profile = getter.invoke(tab);
+            if (profile == null || !Boolean.FALSE.equals(profile.getClass()
+                    .getMethod("isOffTheRecord").invoke(profile))) return;
+            List<Site> saved = snapshot(profile);
+            if (saved.isEmpty()) return;
+            render(activity, dropdown, tab, bar, destination, saved, active);
+            onChanged.run();
+            XposedBridge.log("Most visited fallback: reused local NTP tiles=" + saved.size());
+        } catch (Throwable error) {
+            XposedBridge.log("Most visited fallback unavailable", error);
         }
     }
-    private static Site site(Object item,Object bridge,Method score){
-        if(item==null)return null;
-        try{
-            Field title=null,url=null,source=null;
-            for(Field f:item.getClass().getDeclaredFields()){
-                if(Modifier.isStatic(f.getModifiers()))continue;
-                if(f.getType()==String.class){if(title!=null)return null;title=f;}
-                else if("org.chromium.url.GURL".equals(f.getType().getName())){if(url!=null)return null;url=f;}
-                else if(f.getType()==int.class && "source".equals(f.getName()))source=f;
+
+    private static Site site(Object item) {
+        if (item == null || !personalSite(item)) return null;
+        try {
+            Field title = null, url = null;
+            for (Field f : item.getClass().getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                if (f.getType() == String.class) {
+                    if (title != null) return null;
+                    title = f;
+                } else if (GURL.equals(f.getType().getName())) {
+                    if (url != null) return null;
+                    url = f;
+                }
             }
-            if(title==null || url==null)return null;
-            title.setAccessible(true);url.setAccessible(true);
-            Object gurl=url.get(item);
-            String spec=CurrentPageCardFix.getGurlSpec(gurl);
-            if(!CurrentPageCardFix.validUrl(spec))return null;
-            // Use personal TopSites only, not promotional/popular/custom tiles.
-            // TileSource.TOP_SITES = 0; when the enum field is obfuscated,
-            // require the bridge's own valid local suggestion score.
-            if(source==null && sourceField!=null &&
-                    sourceField.getDeclaringClass().isInstance(item))source=sourceField;
-            if(source!=null){source.setAccessible(true);if(source.getInt(item)!=0)return null;}
-            else if(score==null || !(((Number)score.invoke(bridge,gurl)).doubleValue()>=0))return null;
-            String label=(String)title.get(item);
-            return new Site(TextUtils.isEmpty(label)?Uri.parse(spec).getHost():label,spec,gurl);
-        }catch(Throwable ignored){return null;}
+            if (title == null || url == null) return null;
+            title.setAccessible(true);
+            url.setAccessible(true);
+            Object gurl = url.get(item);
+            String spec = CurrentPageCardFix.getGurlSpec(gurl);
+            if (!CurrentPageCardFix.validUrl(spec)) return null;
+            String label = (String) title.get(item);
+            return new Site(TextUtils.isEmpty(label) ? Uri.parse(spec).getHost() : label, spec, gurl);
+        } catch (Throwable ignored) { return null; }
     }
+
     private static void render(Activity a,ViewGroup dropdown,Object tab,TextView bar,
             LinearLayout target,List<Site> sites,BooleanSupplier active){
         target.removeAllViews();

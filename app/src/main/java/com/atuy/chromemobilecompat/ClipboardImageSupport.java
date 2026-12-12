@@ -44,8 +44,8 @@ final class ClipboardImageSupport {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static boolean busy;
 
-    static void search(Activity activity,Uri uri) {
-        if (uri == null || !"content".equals(uri.getScheme()) || busy) {
+    static void search(Activity activity,Uri uri, java.util.function.BooleanSupplier stillValid) {
+        if (!ExtraUiCompatibility.lensIntentProtocol || uri == null || !"content".equals(uri.getScheme()) || busy) {
             XposedBridge.log("Clipboard image: request rejected (invalid URI or pending)");
             return;
         }
@@ -70,15 +70,15 @@ final class ClipboardImageSupport {
             final Uri prepared=share;
             MAIN.post(() -> {
                 busy=false;
-                if(activity.isFinishing() || activity.isDestroyed() || !activity.hasWindowFocus()){
+                if(activity.isFinishing() || activity.isDestroyed() || !stillValid.getAsBoolean()){
                     if(temporary!=null)temporary.delete();
                     XposedBridge.log("Clipboard image: activity no longer foreground");
                     return;
                 }
-                Uri selected=prepared!=null?prepared:uri;
-                if(launchLensIntent(activity,selected)){
+                Uri selected=prepared;
+                if(selected != null && launchLensIntent(activity,selected)){
                     if(temporary!=null) MAIN.postDelayed(()->{
-                        try{activity.revokeUriPermission(selected,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
+                        try{activity.revokeUriPermission(GSA,selected,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
                         catch(Throwable ignored){}
                         temporary.delete();
                     },SHARE_LIFETIME);
@@ -199,11 +199,6 @@ final class ClipboardImageSupport {
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             intent.setClipData(ClipData.newRawUri("Image",uri));
             activity.startActivity(intent);
-            if(!uri.getAuthority().equals(activity.getPackageName()+".FileProvider"))
-                MAIN.postDelayed(()->{
-                    try{activity.revokeUriPermission(GSA,uri,Intent.FLAG_GRANT_READ_URI_PERMISSION);}
-                    catch(Throwable ignored){}
-                },SHARE_LIFETIME);
             XposedBridge.log("Clipboard image: Lens activity launch requested (URI grant applied)");
             return true;
         }catch(Throwable failure){

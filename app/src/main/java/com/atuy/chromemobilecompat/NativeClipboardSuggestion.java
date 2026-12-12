@@ -79,7 +79,7 @@ final class NativeClipboardSuggestion {
     }
 
     static ViewGroup maybeBuild(Activity activity, ViewGroup dropdown,
-            TextView urlBar, Boolean offTheRecord) {
+            TextView urlBar, Boolean offTheRecord, java.util.function.BooleanSupplier regularTab) {
         if (!Boolean.FALSE.equals(offTheRecord) || !urlBar.hasFocus()
                 || !activity.hasWindowFocus()) {
             XposedBridge.log("Clipboard card: skipped (profile/focus not verified)");
@@ -89,7 +89,7 @@ final class NativeClipboardSuggestion {
         ClipboardManager manager = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
         if (manager == null) return null;
         Item initial = read(manager);
-        if (initial == null) return null;
+        if (initial == null || (initial.image != null && !ExtraUiCompatibility.lensIntentProtocol)) return null;
         // Retain only timestamp/type while hidden. Re-read the same clip upon
         // an explicit reveal/refine action, rejecting replacements/expiry.
         final long stamp = initial.timestamp;
@@ -164,6 +164,8 @@ final class NativeClipboardSuggestion {
         eye.setContentDescription(ja ? "クリップボードの内容を表示" : "Reveal clipboard contents");
         final boolean[] revealed = {false};
         final int[] previewGeneration = {0};
+        java.util.function.BooleanSupplier active = () -> row.isAttachedToWindow()
+                && urlBar.hasFocus() && activity.hasWindowFocus() && regularTab.getAsBoolean();
         eye.setOnClickListener(v -> {
             if (revealed[0]) {
                 revealed[0]=false;
@@ -177,7 +179,7 @@ final class NativeClipboardSuggestion {
             }
             Item current = read(manager);
             if (current == null || current.timestamp != stamp || current.url != url
-                    || (current.image!=null)!=image || !urlBar.hasFocus() || !activity.hasWindowFocus()) return;
+                    || (current.image!=null)!=image || !active.getAsBoolean()) return;
             revealed[0]=true;
             if (image) {
                 int generation=++previewGeneration[0];
@@ -187,7 +189,7 @@ final class NativeClipboardSuggestion {
                     row.post(()->{
                         ClipDescription currentDescription=manager.getPrimaryClipDescription();
                         if(revealed[0] && previewGeneration[0]==generation && row.isAttachedToWindow()
-                                && urlBar.hasFocus() && activity.hasWindowFocus()
+                                && active.getAsBoolean()
                                 && currentDescription!=null && currentDescription.getTimestamp()==stamp
                                 && OmniboxIcons.valid(bitmap))
                             OmniboxIcons.favicon(decoration,bitmap);
@@ -203,7 +205,7 @@ final class NativeClipboardSuggestion {
         row.setClickable(true);
         View.OnClickListener select = v -> {
             if(image) XposedBridge.log("Clipboard image: candidate tapped");
-            if (!urlBar.hasFocus() || !activity.hasWindowFocus()) {
+            if (!active.getAsBoolean()) {
                 if(image) XposedBridge.log("Clipboard image: selection rejected (focus)");
                 return;
             }
@@ -216,7 +218,14 @@ final class NativeClipboardSuggestion {
                 }
                 return;
             }
-            if(image){ClipboardImageSupport.search(activity,current.image);return;}
+            if (image) {
+                ClipboardImageSupport.search(activity, current.image, () -> {
+                    if (!active.getAsBoolean()) return false;
+                    Item latest = read(manager);
+                    return latest != null && latest.timestamp == stamp && current.image.equals(latest.image);
+                });
+                return;
+            }
             if(!(urlBar instanceof EditText))return;
             EditText edit = (EditText) urlBar;
             edit.setText(current.text);

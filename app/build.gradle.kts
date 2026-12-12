@@ -4,14 +4,16 @@ plugins {
 
 android {
     namespace = "com.atuy.chromemobilecompat"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 2 }
+    }
 
     defaultConfig {
         applicationId = "com.atuy.chromemobilecompat"
         minSdk = 29
         targetSdk = 35
-        versionCode = 44
-        versionName = "0.5.9-native-action-size"
+        versionCode = 47
+        versionName = "0.6.1-devtools"
         ndk { abiFilters += "arm64-v8a" }
     }
 
@@ -43,4 +45,6 @@ android {
 
 dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
+    implementation("org.luckypray:dexkit:2.3.1")
+    implementation("io.github.libxposed:service:102.0.0")
 }

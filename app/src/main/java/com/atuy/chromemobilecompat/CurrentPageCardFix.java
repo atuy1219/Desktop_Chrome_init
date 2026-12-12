@@ -267,14 +267,17 @@ final class CurrentPageCardFix {
                         new LinearLayout.LayoutParams(-1,-2));
             }
             ViewGroup clipboardCard = NativeClipboardSuggestion.maybeBuild(
-                    activity, (ViewGroup) dropdown, session.urlBar, offTheRecord);
+                    activity, (ViewGroup) dropdown, session.urlBar, offTheRecord,
+                    () -> findActiveTab(activity) == activeTab
+                            && Boolean.FALSE.equals(verifiedOffTheRecord(activeTab)));
             session.clipboardCard = clipboardCard;
             if (clipboardCard != null) {
                 LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-1,-2);
                 cp.topMargin = cardGroup.getChildCount() == 0 ? 0 : dp(activity,12);
                 cardGroup.addView(clipboardCard,cp);
             }
-            if (Boolean.FALSE.equals(offTheRecord) && !MostVisitedFallback.nativePresent(session.dropdown)) {
+            if (Boolean.FALSE.equals(offTheRecord) && MostVisitedFallback.captureReady()
+                    && !MostVisitedFallback.nativePresent(session.dropdown)) {
                 session.mostVisited = new LinearLayout(activity);
                 session.mostVisited.setOrientation(LinearLayout.VERTICAL);
                 session.mostVisited.setVisibility(View.GONE);
@@ -719,9 +722,8 @@ final class CurrentPageCardFix {
         try {
             for (Method method : tab.getClass().getMethods()) {
                 if (method.getParameterCount() != 0 || Modifier.isStatic(method.getModifiers())
-                        || (!method.getReturnType().getName().equals(
-                            "org.chromium.chrome.browser.profiles.Profile")
-                            && !method.getReturnType().getName().equals(ExtraUiCompatibility.profileClass))) continue;
+                        || !"org.chromium.chrome.browser.profiles.Profile".equals(
+                            method.getReturnType().getName())) continue;
                 Object profile = method.invoke(tab);
                 if (profile == null) continue;
                 Boolean off = callBoolean(profile, "isOffTheRecord");
