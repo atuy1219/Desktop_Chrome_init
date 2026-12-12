@@ -1,9 +1,6 @@
 package com.atuy.chromemobilecompat;
 
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,15 +25,6 @@ import java.util.List;
  */
 final class ChromeUiDiscovery {
     private static final String TAG = "ChromeMobileCompat";
-    private static final String PREF = "chromemobilecompat_ui_discovery";
-    private static final String KEY_VERSION = "chromeVersionCode";
-    private static final String KEY_SCHEMA = "uiDiscoverySchema";
-    // Increment when the module changes discovery logic. Re-scan on the
-    // next Chrome start even if the official Chrome version stays the same.
-    private static final int DISCOVERY_SCHEMA = 4;
-    private static final String KEY_FAV_CLASS = "faviconClass";
-    private static final String KEY_FAV_METHOD = "faviconMethod";
-
     private static volatile String faviconClass;
     private static volatile String faviconMethod;
     private static volatile String faviconFrom;
@@ -44,104 +32,41 @@ final class ChromeUiDiscovery {
     private static volatile String localClass, localMethod, localDestroy;
     private static volatile boolean starting;
 
-    static synchronized void start(Context context) {
+    static synchronized void start(PatchRuntime runtime) {
         if (starting) return;
-        if (!"com.android.chrome".equals(context.getPackageName())) return;
-        starting = true;
-
-        final Context application = context.getApplicationContext() == null
-                ? context : context.getApplicationContext();
-        final SharedPreferences prefs = application.getSharedPreferences(
-                PREF, Context.MODE_PRIVATE);
-
-        // Stable Android resource identifiers are the strongest anchors for
-        // Chrome's R8-independent Omnibox UI. Survey only public identifiers
-        // at startup; never instantiate internal models during startup.
-        String[] requiredIds = {
-                "omnibox_suggestions_dropdown", "line_1", "line_2"
-        };
-        String[] requiredDrawables = {
-                "ic_share_white_24dp", "ic_content_copy",
-                "ic_edit_24dp", "ic_visibility_black", "ic_globe_24dp"
-        };
-        String[] requiredDimens = {
-                "omnibox_suggestion_side_spacing_smallest",
-                "omnibox_suggestion_content_height",
-                "omnibox_suggestion_action_button_width",
-                "omnibox_suggestion_bg_round_corner_radius"
-        };
-        reportResourceCategory(application, "id", requiredIds);
-        reportResourceCategory(application, "drawable", requiredDrawables);
-        reportResourceCategory(application, "dimen", requiredDimens);
-
-        final long version;
+        String id = PatchFingerprints.FAVICON;
+        var hits = runtime.resolve(id, PatchFingerprints::favicon, h -> {
+            Method bitmap = runtime.method(h, "bitmap", true);
+            Method from = runtime.method(h, "from", true);
+            if (bitmap.getReturnType() != Bitmap.class || bitmap.getParameterCount() != 2
+                    || bitmap.getParameterTypes()[1] != boolean.class
+                    || from.getParameterCount() != 1 || from.getReturnType() != bitmap.getDeclaringClass()
+                    || from.getParameterTypes()[0] != bitmap.getParameterTypes()[0]) {
+                throw new NoSuchMethodException("Favicon signature");
+            }
+            for (String optional : new String[]{"async", "local", "close"})
+                if (h.containsKey(optional)) runtime.method(h, optional, false);
+        });
+        if (hits == null) return;
         try {
-            PackageInfo info = application.getPackageManager()
-                    .getPackageInfo(application.getPackageName(), 0);
-            version = info.getLongVersionCode();
-        } catch (Throwable ex) {
-            XposedBridge.log("UI discovery: cannot inspect installed Chrome version", ex);
-            starting = false;
-            return;
-        }
-
-        if (prefs.getLong(KEY_VERSION, -1) == version
-                && prefs.getInt(KEY_SCHEMA, -1) == DISCOVERY_SCHEMA
-                && (prefs.getString(KEY_FAV_METHOD, null) != null
-                    || prefs.getString("localMethod", null) != null)) {
-            localClass = prefs.getString("localClass", null);
-            localMethod = prefs.getString("localMethod", null);
-            localDestroy = prefs.getString("localDestroy", null);
-            faviconClass = prefs.getString(KEY_FAV_CLASS, null);
-            faviconFrom = prefs.getString("faviconFrom", null);
-            faviconAsync = prefs.getString("faviconAsync", null);
-            faviconMethod = prefs.getString(KEY_FAV_METHOD, null);
-            XposedBridge.log("UI discovery: cached Chrome version=" + version
-                    + " faviconAccessor=" + (faviconMethod != null)
-                    + " (no page/clipboard data)");
-            return;
-        }
-
-        XposedBridge.log("UI discovery: Chrome version changed, scan started on worker");
-        final ApplicationInfo appInfo = application.getApplicationInfo();
-        new Thread(() -> {
-            String[] favicon = null;
-            try {
-                favicon = ChromeDexResolver.findFaviconAccessor(appInfo);
-                faviconClass = favicon[0];
-                faviconFrom = favicon[3];
-                faviconAsync = favicon[4];
-                faviconMethod = favicon[1];
-                localClass = favicon[5];
-                localMethod = favicon[6];
-                localDestroy = favicon[7];
-            } catch (Throwable error) {
-                XposedBridge.log("UI discovery: favicon getter unavailable: "
-                        + error.getClass().getSimpleName()
-                        + "; will use non-obfuscated API if available");
+            Method bitmap = runtime.method(hits, "bitmap", true);
+            faviconClass = bitmap.getDeclaringClass().getName();
+            faviconFrom = runtime.method(hits, "from", true).getName();
+            faviconAsync = hits.containsKey("async") ? runtime.method(hits, "async", false).getName() : null;
+            if (hits.containsKey("local")) {
+                Method local = runtime.method(hits, "local", false);
+                localClass = local.getDeclaringClass().getName();
+                localMethod = local.getName();
+                localDestroy = runtime.method(hits, "close", false).getName();
             }
-
-            // Save descriptors ONLY; no browsing data is stored in module prefs.
-            prefs.edit().putLong(KEY_VERSION, version)
-                    .putInt(KEY_SCHEMA, DISCOVERY_SCHEMA)
-                    .putString(KEY_FAV_CLASS, favicon == null ? null : favicon[0])
-                    .putString(KEY_FAV_METHOD, favicon == null ? null : favicon[1])
-                    .putString("faviconFrom", favicon == null ? null : favicon[3])
-                    .putString("faviconAsync", favicon == null ? null : favicon[4])
-                    .putString("localClass", favicon == null ? null : favicon[5])
-                    .putString("localMethod", favicon == null ? null : favicon[6])
-                    .putString("localDestroy", favicon == null ? null : favicon[7])
-                    .apply();
-            XposedBridge.log("UI discovery: completed Chrome version=" + version
-                    + " faviconAccessor=" + (favicon != null)
-                    + " asyncFavicon=" + (faviconAsync != null)
-                    + " localDb=" + (localMethod != null)
-                    + " nativeOmniboxFactories=resolved-when-dropdown-attaches");
-            if (favicon != null) {
-                new Handler(Looper.getMainLooper()).post(
-                        CurrentPageCardFix::refreshAfterFaviconResolved);
-            }
-        }, "ChromeUiDiscovery").start();
+            faviconMethod = bitmap.getName();
+            starting = true;
+            ChromeCompatibilityStatus.patch(id, "対応済み");
+            new Handler(Looper.getMainLooper()).post(CurrentPageCardFix::refreshAfterFaviconResolved);
+        } catch (Throwable error) {
+            ChromeCompatibilityStatus.patch(id, "Hook失敗");
+            XposedBridge.log("Favicon binding failed: " + error);
+        }
     }
 
     private static void reportResourceCategory(

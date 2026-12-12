@@ -26,9 +26,15 @@ final class ChromeCompatibilityStatus {
     private static boolean updatePending;
     private static WeakReference<Activity> foreground = new WeakReference<>(null);
     private static AlertDialog dialog;
-    private static String result = "Checking compatibility…";
+    private static final java.util.Map<String, String> states = new java.util.LinkedHashMap<>();
+    static {
+        for (String name : new String[]{PatchFingerprints.GUARD, PatchFingerprints.CORE,
+                PatchFingerprints.POPUP, PatchFingerprints.OMNIBOX, PatchFingerprints.IME, PatchFingerprints.FAVICON}) {
+            states.put(name, "解析中");
+        }
+    }
     private static String pendingToast;
-    private static boolean toastShown;
+    private static final java.util.Set<String> notified = new java.util.HashSet<>();
 
     private ChromeCompatibilityStatus() {}
 
@@ -80,29 +86,26 @@ final class ChromeCompatibilityStatus {
         }
     }
 
-    static void report(boolean coreInstalled, String detail, String optional) {
+    static void patch(String name, String state) {
         MAIN.post(() -> {
-            result = coreInstalled ? "Extensions: compatible" : "Extensions: hook failed";
-            if (detail != null && !detail.isEmpty()) result += "\n" + detail;
-            if (optional != null && !optional.isEmpty()) result += "\n" + optional;
-            if (!coreInstalled) {
-                pendingToast = "ChromeMobileCompat: Extensions hook failed";
-            } else if (optional != null && !optional.isEmpty()) {
-                pendingToast = "ChromeMobileCompat: Omnibox/IME hook incomplete";
+            states.put(name, state);
+            if (("Hook失敗".equals(state) || "候補が複数存在".equals(state) || "対象なし".equals(state))
+                    && notified.add(name)) {
+                pendingToast = pendingToast == null ? name : pendingToast + "、" + name;
             }
             try {
                 if (dialog != null && dialog.isShowing()) dialog.setMessage(message());
-            } catch (Throwable ignored) {
-                // Diagnostics must never crash Chrome.
-            }
+            } catch (Throwable ignored) {}
             showPending();
         });
     }
 
     private static String message() {
-        return "Chrome " + (versionName == null ? "" : versionName + " ")
-                + "(" + version + ")\nPrevious version code: " + previousVersion
-                + "\n\n" + result;
+        StringBuilder text = new StringBuilder(versionName == null ? Long.toString(version) : versionName);
+        for (var state : states.entrySet()) {
+            text.append('\n').append(state.getKey()).append(": ").append(state.getValue());
+        }
+        return text.toString();
     }
 
     private static void showPending() {
@@ -111,7 +114,7 @@ final class ChromeCompatibilityStatus {
         try {
             if (updatePending) {
                 AlertDialog next = new AlertDialog.Builder(activity)
-                        .setTitle("Chrome updated")
+                        .setTitle("Chrome更新対応")
                         .setMessage(message())
                         .setPositiveButton(android.R.string.ok, null)
                         .create();
@@ -125,9 +128,8 @@ final class ChromeCompatibilityStatus {
                 prefs.edit().putLong(VERSION, version).apply();
                 updatePending = false;
             }
-            if (pendingToast != null && !toastShown) {
-                Toast.makeText(activity, pendingToast, Toast.LENGTH_LONG).show();
-                toastShown = true;
+            if (pendingToast != null) {
+                Toast.makeText(activity, "Chrome互換化: " + pendingToast, Toast.LENGTH_LONG).show();
                 pendingToast = null;
             }
         } catch (Throwable t) {

@@ -37,31 +37,17 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
     private static final String TARGET_PACKAGE = "com.android.chrome";
 
     private static volatile ClassLoader chromeClassLoader;
-    private static volatile ChromeDexResolver.Symbols resolvedSymbols;
+    private static volatile ExtensionSymbols resolvedSymbols;
     private static volatile Class<?> toolbarManagerClass;
 
-    private static final String BUILD_MARKER = "0.5.10-coordinator-resolution";
+    private static final String BUILD_MARKER = "0.6.0-fingerprints";
     private static final Object INSTALL_LOCK = new Object();
     private static volatile boolean attachBootstrapInstalled;
     private static volatile boolean emergencyMenuGuardInstalled;
     private static volatile boolean extensionSupplierBridgeInstalled;
     private static volatile boolean toolbarInitializationHookInstalled;
     private static volatile boolean featureHooksInstalled;
-    private static volatile String coreHookFailure = "";
-    private static volatile boolean structuralResolutionTerminal;
-    private static String previousStructuralFailure;
-    private static ClassLoader structuralLoader;
-    private static String structuralBaseApk;
-    private static String[] structuralSplitApks;
-    private static int repeatedStructuralFailures;
-
-    static boolean isStructuralResolutionTerminal() {
-        return structuralResolutionTerminal;
-    }
-
-    static String coreHookFailure() {
-        return coreHookFailure;
-    }
+    private static final Map<ClassLoader, java.util.List<String>> attemptedLoaders = new WeakHashMap<>();
 
     private static volatile String lastRepairFailure = "repair not attempted";
 
@@ -165,7 +151,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                 chromeClassLoader = loader;
                 initializeChromeHooks(
                         loader,
-                        current.getApplicationInfo(),
+                        current.getApplicationInfo(), current,
                         "currentApplication");
                 initializedFromCurrentApplication = true;
             }
@@ -178,7 +164,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
             if (lpparam.appInfo != null) {
                 initializeChromeHooks(
                         lpparam.classLoader,
-                        lpparam.appInfo,
+                        lpparam.appInfo, null,
                         "handleLoadPackage");
             } else {
                 log("handleLoadPackage appInfo is null; deferring DEX "
@@ -208,7 +194,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void installApplicationAttachBootstrap() {
+    static void installApplicationAttachBootstrap() {
         synchronized (INSTALL_LOCK) {
             if (attachBootstrapInstalled) {
                 return;
@@ -251,7 +237,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                             chromeClassLoader = loader;
                             initializeChromeHooks(
                                     loader,
-                                    context.getApplicationInfo(),
+                                    context.getApplicationInfo(), (Application) param.thisObject,
                                     "Application.attach");
                         } catch (Throwable t) {
                             log("Application.attach bootstrap failed: "
@@ -268,145 +254,69 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void initializeChromeHooks(
-            ClassLoader classLoader,
-            ApplicationInfo appInfo,
-            String origin) {
-        if (classLoader == null || appInfo == null) {
-            log(origin + ": classLoader/appInfo unavailable");
-            return;
-        }
-
-        // These hooks avoid changing DeviceInfo.isDesktop() for the process.
-        // They only affect Omnibox behavior on unsupported desktop-on-phone
-        // installs and do not depend on the Extensions DEX resolver.
-        ChromeInputCompatibility.install(classLoader, appInfo);
-        // Retain PR #21's fallback while the native candidate path is unresolved.
-        CurrentPageCardFix.install();
-        Application activeChrome = getCurrentApplication();
-        if (activeChrome != null) {
-            try {
-                ChromeCompatibilityStatus.start(activeChrome);
-                ChromeUiDiscovery.start(activeChrome);
-            } catch (Throwable t) {
-                log("UI discovery unavailable: " + t.getClass().getSimpleName());
-            }
-        }
-
-        // Safety is deliberately independent from full feature resolution.
-        // A semantic Chromium change may break ToolbarManager/Supplier
-        // discovery, but it must not allow the Extensions action to crash
-        // Chrome with a null coordinator.
-        installEmergencyExtensionsMenuGuard(classLoader, appInfo);
-
+    static void initializeChromeHooks(ClassLoader loader, ApplicationInfo info,
+                                      Application app, String origin) {
+        if (loader == null || info == null || app == null
+                || !TARGET_PACKAGE.equals(app.getPackageName())) return;
+        ChromeCompatibilityStatus.start(app);
+        try { Class.forName(PatchFingerprints.TABBED, false, loader); }
+        catch (Throwable ignored) { return; }
         synchronized (INSTALL_LOCK) {
-            if (featureHooksInstalled) return;
-            if (structuralLoader != classLoader
-                    || !java.util.Objects.equals(structuralBaseApk, appInfo.sourceDir)
-                    || !java.util.Arrays.equals(structuralSplitApks, appInfo.splitSourceDirs)) {
-                structuralLoader = classLoader;
-                structuralBaseApk = appInfo.sourceDir;
-                structuralSplitApks = appInfo.splitSourceDirs == null
-                        ? null : appInfo.splitSourceDirs.clone();
-                structuralResolutionTerminal = false;
-                previousStructuralFailure = null;
-                repeatedStructuralFailures = 0;
-            }
-            if (structuralResolutionTerminal) return;
-
-            ChromeDexResolver.Symbols symbols;
-            try {
-                symbols = ChromeDexResolver.resolve(appInfo);
-                resolvedSymbols = symbols;
-                previousStructuralFailure = null;
-                repeatedStructuralFailures = 0;
-                log(origin + ": DEX symbols resolved: "
-                        + symbols.describe());
-            } catch (Throwable t) {
-                coreHookFailure = t.getMessage() == null
-                        ? t.getClass().getSimpleName() : t.getMessage();
-                // A repeated semantic DEX mismatch in the real application
-                // is not a class-loader timing issue. Never lower thresholds.
-                if (activeChrome != null && t instanceof java.io.IOException
-                        && (coreHookFailure.startsWith("Could not structurally resolve ")
-                            || coreHookFailure.startsWith("Ambiguous "))) {
-                    if (coreHookFailure.equals(previousStructuralFailure)) {
-                        repeatedStructuralFailures++;
-                    } else {
-                        previousStructuralFailure = coreHookFailure;
-                        repeatedStructuralFailures = 1;
-                    }
-                    if (repeatedStructuralFailures >= 2) {
-                        structuralResolutionTerminal = true;
-                        log("Structural incompatibility confirmed; stopping repeated DEX scans");
+            var paths = PatchRuntime.paths(info);
+            if (paths.equals(attemptedLoaders.get(loader))) return;
+            attemptedLoaders.put(loader, paths);
+            chromeClassLoader = loader;
+            log("loading " + BUILD_MARKER + " via " + origin);
+            try (PatchRuntime runtime = PatchRuntime.open(loader, info, app)) {
+                installEmergencyExtensionsMenuGuard(loader, runtime);
+                if (!featureHooksInstalled) {
+                    String id = PatchFingerprints.CORE;
+                    var hits = runtime.resolve(id, PatchFingerprints::extensions,
+                            h -> PatchBindings.extensions(runtime, h));
+                    if (hits != null) {
+                        try {
+                            ExtensionSymbols symbols = PatchBindings.extensions(runtime, hits);
+                            resolvedSymbols = symbols;
+                            installExtensionSupplierToolbarBridge(loader, symbols);
+                            installToolbarInitializationHook(loader, symbols);
+                            featureHooksInstalled = extensionSupplierBridgeInstalled && toolbarInitializationHookInstalled;
+                            ChromeCompatibilityStatus.patch(id, featureHooksInstalled ? "対応済み" : "Hook失敗");
+                            log("Extensions resolved: " + symbols.describe());
+                        } catch (Throwable error) {
+                            ChromeCompatibilityStatus.patch(id, "Hook失敗");
+                            log("Extensions install failed: " + stackSummary(error));
+                        }
                     }
                 }
-                log(origin + ": full DEX symbol resolution failed; "
-                        + "emergency menu guard remains active: "
-                        + stackSummary(t));
-                return;
+                ChromeInputCompatibility.install(runtime);
+                try {
+                    ChromeUiDiscovery.start(runtime);
+                    CurrentPageCardFix.install();
+                } catch (Throwable error) { log("Page-card startup failed: " + stackSummary(error)); }
+                // Popup hooks are independent of whether the coordinator fingerprint succeeded.
+                installExtensionPopupWidthBridge(runtime);
+                installTemporaryPopupDismissReconcile();
+            } catch (Throwable error) {
+                log("Patch installation failed: " + stackSummary(error));
             }
-
-            installExtensionSupplierToolbarBridge(
-                    classLoader, symbols);
-            installToolbarInitializationHook(
-                    classLoader, symbols);
-
-            boolean coreInstalled =
-                    extensionSupplierBridgeInstalled
-                    && toolbarInitializationHookInstalled;
-            if (!coreInstalled) {
-                coreHookFailure = "Extensions Supplier bridge or toolbar initializer unavailable";
-                log(origin + ": core Chrome feature hooks incomplete; "
-                        + "supplierBridge="
-                        + extensionSupplierBridgeInstalled
-                        + " toolbarInit="
-                        + toolbarInitializationHookInstalled
-                        + "; retry remains enabled");
-                return;
-            }
-
-            installExtensionPopupWidthBridge(classLoader);
-            installTemporaryPopupDismissReconcile();
-
-            featureHooksInstalled = true;
-            coreHookFailure = "";
-            log(origin + ": full Chrome hooks installed");
         }
     }
 
     private static void installEmergencyExtensionsMenuGuard(
             ClassLoader classLoader,
-            ApplicationInfo appInfo) {
+            PatchRuntime runtime) {
         synchronized (INSTALL_LOCK) {
             if (emergencyMenuGuardInstalled) {
                 return;
             }
 
             try {
-                java.util.List<ChromeDexResolver.MenuHandler> handlers =
-                        ChromeDexResolver.resolveMenuHandlers(appInfo);
-                Class<?> chromeTabbedActivity =
-                        XposedHelpers.findClassIfExists(
-                                "org.chromium.chrome.browser.ChromeTabbedActivity",
-                                classLoader);
-                if (chromeTabbedActivity == null) {
-                    log("emergency guard: ChromeTabbedActivity not found");
-                    return;
-                }
-
+                var hits = runtime.resolve(PatchFingerprints.GUARD, PatchFingerprints::guard,
+                        h -> PatchBindings.menu(runtime, h));
+                if (hits == null) return;
                 int installed = 0;
-                for (ChromeDexResolver.MenuHandler candidate : handlers) {
+                for (Method method : java.util.Collections.singletonList(PatchBindings.menu(runtime, hits))) {
                     try {
-                        Class<?> fourth = classForDescriptor(
-                                candidate.fourthParameterDescriptor,
-                                classLoader);
-                        Method method = chromeTabbedActivity.getDeclaredMethod(
-                                candidate.methodName,
-                                int.class,
-                                boolean.class,
-                                android.os.Bundle.class,
-                                fourth);
                         method.setAccessible(true);
 
                         XposedBridge.hookMethod(
@@ -501,7 +411,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                                                     + stackSummary(throwable);
                                             log("emergency guard suppressed "
                                                     + "Extensions-menu NPE in "
-                                                    + candidate.methodName
+                                                    + method.getName()
                                                     + ": "
                                                     + stackSummary(throwable));
                                             if (param.thisObject instanceof Activity) {
@@ -513,10 +423,10 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                                 });
                         installed++;
                         log("emergency guard hooked "
-                                + candidate.describe());
+                                + method.getName());
                     } catch (Throwable t) {
                         log("emergency guard candidate failed "
-                                + candidate.describe() + ": "
+                                + method.getName() + ": "
                                 + stackSummary(t));
                     }
                 }
@@ -580,7 +490,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
 
     private static void installExtensionSupplierToolbarBridge(
             ClassLoader classLoader,
-            ChromeDexResolver.Symbols symbols) {
+            ExtensionSymbols symbols) {
         if (extensionSupplierBridgeInstalled) {
             return;
         }
@@ -860,7 +770,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
 
     private static void installToolbarInitializationHook(
             ClassLoader classLoader,
-            ChromeDexResolver.Symbols symbols) {
+            ExtensionSymbols symbols) {
         if (toolbarInitializationHookInstalled) {
             return;
         }
@@ -958,7 +868,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
 
     /**
      * Chromium's app-menu path calls ChromeActivity.getToolbarManager().
-     * R8 renames that getter, so ChromeDexResolver resolves the exact no-arg
+     * R8 renames that getter, so DexKit resolves the exact no-arg
      * method by its ToolbarManager return descriptor. This lets a menu click
      * recover the live manager even if initializeWithNative() ran before our
      * initializer hook captured it.
@@ -976,7 +886,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
             return cached;
         }
 
-        ChromeDexResolver.Symbols symbols = resolvedSymbols;
+        ExtensionSymbols symbols = resolvedSymbols;
         if (symbols == null
                 || symbols.toolbarManagerGetterOwnerClassName == null
                 || symbols.toolbarManagerGetterMethodName == null) {
@@ -1045,6 +955,14 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
             return null;
         }
 
+        ExtensionSymbols symbols = resolvedSymbols;
+        if (symbols != null && toolbarManagerClass != null && toolbarManagerClass.isInstance(manager)) {
+            try {
+                Field exact = toolbarManagerClass.getDeclaredField(symbols.toolbarFieldName);
+                exact.setAccessible(true);
+                return exact;
+            } catch (ReflectiveOperationException ignored) { return null; }
+        }
         /*
          * Chromium declares ToolbarManager.mToolbarLayout as the stable
          * ToolbarLayout base type. Runtime implementations include
@@ -1139,7 +1057,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
             return null;
         }
 
-        ChromeDexResolver.Symbols symbols = resolvedSymbols;
+        ExtensionSymbols symbols = resolvedSymbols;
         if (symbols != null) {
             try {
                 Class<?> type = manager.getClass();
@@ -1230,7 +1148,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
             return true;
         }
 
-        ChromeDexResolver.Symbols symbols = resolvedSymbols;
+        ExtensionSymbols symbols = resolvedSymbols;
         if (symbols == null) {
             lastRepairFailure = "DEX symbols unavailable";
             log("source-exact repair: DEX symbols unavailable");
@@ -1479,12 +1397,12 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
      * OneshotSupplier is unexpectedly still empty at the time the Extensions
      * menu is used.
      *
-     * The R8 method name is resolved by ChromeDexResolver from the stable
+     * The R8 method name is resolved by DexKit from the stable
      * TraceEvent literal inside ChromeActivity.initializeChromeAndroidTask().
      */
     private static boolean retryChromeAndroidTaskInitialization(
             Activity activity, Object manager) {
-        ChromeDexResolver.Symbols symbols = resolvedSymbols;
+        ExtensionSymbols symbols = resolvedSymbols;
         if (activity == null
                 || manager == null
                 || symbols == null
@@ -1693,7 +1611,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
 
     private static void setResolvedCoordinatorField(
             Object manager, Object coordinator) throws Throwable {
-        ChromeDexResolver.Symbols symbols = resolvedSymbols;
+        ExtensionSymbols symbols = resolvedSymbols;
         if (manager == null || symbols == null) {
             throw new IllegalStateException(
                     "ToolbarManager/coordinator symbols unavailable");
@@ -1762,7 +1680,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
 
     private static void installExtensionsMenuRepair(
             ClassLoader classLoader,
-            ChromeDexResolver.Symbols symbols) {
+            ExtensionSymbols symbols) {
         Class<?> chromeTabbedActivity = XposedHelpers.findClassIfExists(
                 "org.chromium.chrome.browser.ChromeTabbedActivity",
                 classLoader);
@@ -3084,44 +3002,15 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
      * popped-out action ID, but Phone Toolbar never runs Desktop's width
      * consumers. Force their equivalent here.
      */
-    private static void installExtensionPopupWidthBridge(ClassLoader classLoader) {
-        Class<?> bridgeClass = XposedHelpers.findClassIfExists(
-                "org.chromium.chrome.browser.ui.extensions.ExtensionsToolbarBridge",
-                classLoader);
-        if (bridgeClass == null) {
-            log("ExtensionsToolbarBridge not found; popup width bridge unavailable");
-            return;
-        }
-
+    private static boolean popupWidthInstalled;
+    private static void installExtensionPopupWidthBridge(PatchRuntime runtime) {
+        if (popupWidthInstalled) return;
+        String id = PatchFingerprints.POPUP;
+        var hits = runtime.resolve(id, PatchFingerprints::popup,
+                h -> runtime.method(h, "popup", false));
+        if (hits == null) return;
         try {
-            // Chrome 158: triggerPopup(String, ExtensionActionPopupContents,
-            // boolean). The second parameter is a Java object, NOT a long JNI
-            // pointer. R8 may rename the contents class, so resolve it from
-            // the retained @CalledByNative method signature rather than a
-            // hard-coded class name.
-            Method target = null;
-            for (Method method : bridgeClass.getDeclaredMethods()) {
-                Class<?>[] parameters = method.getParameterTypes();
-                if (!"triggerPopup".equals(method.getName())
-                        || parameters.length != 3
-                        || parameters[0] != String.class
-                        || parameters[1].isPrimitive()
-                        || parameters[2] != boolean.class
-                        || method.getReturnType() != void.class) {
-                    continue;
-                }
-                if (target != null) {
-                    log("popup bridge: ambiguous triggerPopup overloads; refusing to hook");
-                    return;
-                }
-                target = method;
-            }
-
-            if (target == null) {
-                log("popup bridge: triggerPopup(String, object, boolean) absent");
-                return;
-            }
-
+            Method target = runtime.method(hits, "popup", false);
             target.setAccessible(true);
             XposedBridge.hookMethod(
                     target,
@@ -3151,9 +3040,12 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                             }
                         }
                     });
+            popupWidthInstalled = true;
+            ChromeCompatibilityStatus.patch(id, "対応済み");
             log("installed ExtensionsToolbarBridge.triggerPopup width bridge; "
                     + "contentsType=" + target.getParameterTypes()[1].getName());
         } catch (Throwable t) {
+            ChromeCompatibilityStatus.patch(id, "Hook失敗");
             log("could not hook ExtensionsToolbarBridge.triggerPopup: "
                     + stackSummary(t));
         }
