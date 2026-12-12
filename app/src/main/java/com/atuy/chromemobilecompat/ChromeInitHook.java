@@ -290,6 +290,7 @@ public final class ChromeInitHook implements IXposedHookLoadPackage {
                 }
                 ChromeInputCompatibility.install(runtime);
                 PhoneCompatibility.install(runtime);
+                ExtraUiCompatibility.install(runtime);
                 try {
                     ChromeUiDiscovery.start(runtime);
                     CurrentPageCardFix.install();

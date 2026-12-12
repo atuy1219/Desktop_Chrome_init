@@ -2,6 +2,13 @@
 
 LSPosed compatibility module for using Desktop Chrome on Android phones with mobile Chrome UI and touch behavior while retaining desktop-only features such as extensions.
 
+## Clipboard images and Most Visited (Chrome Desktop 160)
+
+- On explicit selection, the copied-image card can open Google Lens if Chrome’s installed Lens intent protocol is identified. It shares only the chosen image with the Google app through a temporary, app-owned URI. This is not the native Omnibox image POST path.
+- When Chrome has no native Most Visited row, show personal TopSites from Chrome’s existing New Tab Page callback, only for the same verified regular profile. An NTP may need to load first; no separate history query is made.
+- DevTools continues to use the 0.6.1 implementation and respects the original feature and native policy.
+- Device validation is still required.
+
 ## 0.6.1-devtools (test only)
 
 - For Chrome Desktop 160, enable its own **More tools → Developer tools** on phone-sized displays. The tablet override applies only while evaluating DevTools. The Chromium frontend feature and native DevTools policy still apply. No remote debugging port is opened.

@@ -30,7 +30,8 @@ final class ChromeCompatibilityStatus {
     static {
         for (String name : new String[]{PatchFingerprints.GUARD, PatchFingerprints.CORE,
                 PatchFingerprints.POPUP, PatchFingerprints.OMNIBOX, PatchFingerprints.IME, PatchFingerprints.FAVICON,
-                PhoneFingerprints.DEVTOOLS, PhoneFingerprints.CONTEXT}) {
+                PhoneFingerprints.DEVTOOLS, PhoneFingerprints.CONTEXT,
+                ExtraUiFingerprints.LENS, ExtraUiFingerprints.SITES}) {
             states.put(name, "解析中");
         }
     }

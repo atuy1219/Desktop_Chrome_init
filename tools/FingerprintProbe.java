@@ -15,6 +15,8 @@ public class FingerprintProbe {
             inspect("popup", PatchFingerprints::popup, bridge);
             inspect("devtools", PhoneFingerprints::devtools, bridge);
             inspect("touchContext", PhoneFingerprints::touchContext, bridge);
+            inspect("clipboardImage", ExtraUiFingerprints::lens, bridge);
+            inspect("mostVisited", ExtraUiFingerprints::sites, bridge);
         }
     }
     private static void inspect(String id, PatchFingerprints.Search query,
