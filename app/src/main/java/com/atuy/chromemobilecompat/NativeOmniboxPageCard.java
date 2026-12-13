@@ -149,7 +149,7 @@ final class NativeOmniboxPageCard {
                         + "BaseSuggestionView with external action overlay");
             }
             return ensureLeadingDecoration(activity, finalCard, card, decoration,
-                    first, favicon, incognito, rowWidth);
+                    first, second, favicon, incognito, rowWidth);
         } catch (Throwable error) {
             XposedBridge.log("Current-page card native rendering failed", error);
             return null;
@@ -158,7 +158,7 @@ final class NativeOmniboxPageCard {
 
     private static RenderedCard ensureLeadingDecoration(Activity activity,
             ViewGroup rendered, ViewGroup nativeRow, ImageView decoration,
-            TextView title, Bitmap favicon, boolean incognito, int width) {
+            TextView title, TextView subtitle, Bitmap favicon, boolean incognito, int width) {
         int edge = OmniboxIcons.pageIconSize(activity);
         int area = Math.max(edge, dimension(activity, "omnibox_suggestion_icon_area_size", 56));
         int minimum = pageCardMinHeight(activity);
@@ -168,6 +168,15 @@ final class NativeOmniboxPageCard {
         rendered.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         rendered.layout(0, 0, width, rendered.getMeasuredHeight());
+        // Same rule as mobile SuggestionLayout: the two measured text
+        // lines plus the content inset can exceed the 56dp floor.
+        if (title.getParent() == subtitle.getParent()) {
+            int textHeight = title.getMeasuredHeight() + subtitle.getMeasuredHeight();
+            if (textHeight > 0) {
+                minimum = Math.max(minimum, textHeight
+                        + dimension(activity, "omnibox_suggestion_content_padding", 8));
+            }
+        }
         int iconLeft = relativeLeft(decoration, rendered);
         int titleLeft = relativeLeft(title, rendered);
         boolean rtl = rendered.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
