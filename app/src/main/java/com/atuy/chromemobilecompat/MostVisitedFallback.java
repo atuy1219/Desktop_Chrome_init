@@ -1,12 +1,16 @@
 package com.atuy.chromemobilecompat;
 
 import android.app.Activity;
+import android.content.res.Configuration;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -210,52 +214,128 @@ final class MostVisitedFallback {
         } catch (Throwable ignored) { return null; }
     }
 
-    private static void render(Activity a,ViewGroup dropdown,Object tab,TextView bar,
-            LinearLayout target,List<Site> sites,BooleanSupplier active){
+    private record Tile(View root, ImageView icon) {}
+
+    private static int res(Context c, String name, String type) {
+        return c.getResources().getIdentifier(name, type, "com.android.chrome");
+    }
+
+    private static int dim(Context c, String name, int fallback) {
+        return NativeOmniboxPageCard.dimension(c, name, fallback);
+    }
+
+    private static Drawable iconBackground(Activity activity) {
+        int nativeBg = res(activity, "tile_view_icon_background_modern_updated", "drawable");
+        if (nativeBg != 0) {
+            try { return activity.getDrawable(nativeBg); }
+            catch (android.content.res.Resources.NotFoundException ignored) {}
+        }
+        int colorId = res(activity, "search_suggestion_bg_color", "color");
+        boolean night = (activity.getResources().getConfiguration().uiMode
+                & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+        GradientDrawable circle = new GradientDrawable();
+        circle.setShape(GradientDrawable.OVAL);
+        circle.setColor(colorId != 0 ? activity.getColor(colorId) : night ? 0xff11151b : 0xfff1f3f4);
+        return circle;
+    }
+
+    private static Tile createTile(Activity activity, LinearLayout strip, String title,
+            int primary, int width, int height) {
+        int layout = res(activity, "suggestions_tile_view", "layout");
+        if (layout != 0) {
+            try {
+                View root = LayoutInflater.from(activity).inflate(layout, strip, false);
+                View background = root.findViewById(res(activity, "tile_view_icon_background", "id"));
+                if (background != null
+                        && root.findViewById(res(activity, "tile_view_icon", "id")) instanceof ImageView icon
+                        && root.findViewById(res(activity, "tile_view_title", "id")) instanceof TextView label) {
+                    background.setBackground(iconBackground(activity));
+                    root.setMinimumHeight(height);
+                    label.setLines(1);
+                    label.setText(title);
+                    return new Tile(root, icon);
+                }
+            } catch (RuntimeException ignored) {
+                // Release Chrome can strip the XML name or inline its inflater.
+            }
+        }
+
+        // Chromium 160: suggestions_tile_view -> tile_no_text_view + tile_text_view.
+        // Independent frames keep every icon aligned even with long titles.
+        FrameLayout root = new FrameLayout(activity);
+        root.setMinimumHeight(height);
+        int edge = dim(activity, "tile_view_icon_size", 48);
+        int glyph = dim(activity, "tile_view_icon_size_modern", 24);
+        View background = new View(activity);
+        background.setBackground(iconBackground(activity));
+        FrameLayout.LayoutParams bg = new FrameLayout.LayoutParams(edge, edge, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        bg.topMargin = dim(activity, "tile_view_icon_background_margin_top_modern", 8);
+        root.addView(background, bg);
+
+        ImageView icon = new ImageView(activity);
+        FrameLayout.LayoutParams image = new FrameLayout.LayoutParams(glyph, glyph, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        image.topMargin = dim(activity, "tile_view_icon_margin_top_modern", 19);
+        root.addView(icon, image);
+
+        TextView label = new TextView(activity);
+        label.setText(title);
+        label.setTextSize(12);
+        label.setTextColor(primary);
+        label.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        FrameLayout.LayoutParams text = new FrameLayout.LayoutParams(width, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        text.topMargin = dim(activity, "tile_view_title_margin_top_modern", 64);
+        int inset = dim(activity, "tile_view_padding", 4);
+        label.setPaddingRelative(inset, 0, inset, 0);
+        root.addView(label, text);
+        return new Tile(root, icon);
+    }
+
+    private static void render(Activity a, ViewGroup dropdown, Object tab, TextView bar,
+            LinearLayout target, List<Site> sites, BooleanSupplier active) {
         target.removeAllViews();
-        FrameLayout surface=new FrameLayout(a);
-        NativeOmniboxPageCard.applyChromeCardSurface(surface,a,null,false);
-        HorizontalScrollView scroll=new HorizontalScrollView(a);
+        // Native MostVisitedTilesProcessor sets APPLY_BACKGROUND=false.
+        HorizontalScrollView scroll = new HorizontalScrollView(a);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFillViewport(false);
-        surface.addView(scroll,new FrameLayout.LayoutParams(-1,-2));
-        LinearLayout strip=new LinearLayout(a);
+        LinearLayout strip = new LinearLayout(a);
         strip.setOrientation(LinearLayout.HORIZONTAL);
-        strip.setPadding(dp(a,8),dp(a,8),dp(a,8),dp(a,8));
-        scroll.addView(strip,new FrameLayout.LayoutParams(-2,-2));
-        int color=bar.getCurrentTextColor();
-        for(Site site:sites){
-            LinearLayout tile=new LinearLayout(a);
-            tile.setOrientation(LinearLayout.VERTICAL);
-            tile.setGravity(Gravity.CENTER);
-            tile.setClickable(true);tile.setFocusable(true);
-            ImageView icon=new ImageView(a);
-            int edge=OmniboxIcons.pageIconSize(a);
-            tile.addView(icon,new LinearLayout.LayoutParams(edge,edge));
-            OmniboxIcons.pageDecoration(icon,null,color);
-            TextView text=new TextView(a);
-            text.setText(site.title);text.setTextColor(color);text.setTextSize(12);
-            text.setGravity(Gravity.CENTER);text.setMaxLines(2);
-            text.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
-            lp.topMargin=dp(a,6);
-            tile.addView(text,lp);
-            tile.setContentDescription(site.title);
-            tile.setOnClickListener(v->{
-                if(!active.getAsBoolean())return;
-                if(bar instanceof android.widget.EditText){
-                    android.widget.EditText edit=(android.widget.EditText)bar;
-                    edit.setText(site.url);edit.setSelection(edit.length());
+        int header = dim(a, "omnibox_suggestion_header_padding_start", 24);
+        int tilePadding = dim(a, "tile_view_padding", 4);
+        int gutter = dim(a, "omnibox_carousel_suggestion_minimum_item_spacing", 12);
+        int width = dim(a, "tile_view_width", 80);
+        int height = dim(a, "tile_view_min_height", 86);
+        strip.setPaddingRelative(Math.max(0, header - tilePadding),
+                dim(a, "omnibox_carousel_suggestion_padding_smaller", 5),
+                Math.max(0, header - tilePadding), dim(a, "omnibox_carousel_suggestion_padding", 12));
+        scroll.addView(strip, new FrameLayout.LayoutParams(-2, -2));
+
+        int color = bar.getCurrentHintTextColor();
+        for (Site site : sites) {
+            Tile tile = createTile(a, strip, site.title, color, width, height);
+            ImageView icon = tile.icon();
+            OmniboxIcons.pageDecoration(icon, null, color);
+            tile.root().setContentDescription(site.title);
+            tile.root().setFocusable(true);
+            tile.root().setOnClickListener(v -> {
+                if (!active.getAsBoolean() || nativePresent(dropdown)) return;
+                if (bar instanceof android.widget.EditText edit) {
+                    edit.setText(site.url);
+                    edit.setSelection(edit.length());
                     edit.onEditorAction(EditorInfo.IME_ACTION_GO);
                 }
             });
-            strip.addView(tile,new LinearLayout.LayoutParams(dp(a,88),dp(a,76)));
-            ChromeUiDiscovery.requestSiteFavicon(tab,a.getClassLoader(),site.gurl,edge,
-                    bitmap->{if(active.getAsBoolean()&&icon.isAttachedToWindow())OmniboxIcons.favicon(icon,bitmap);});
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(width, -2);
+            if (strip.getChildCount() > 0) params.setMarginStart(gutter);
+            strip.addView(tile.root(), params);
+            ChromeUiDiscovery.requestSiteFavicon(tab, a.getClassLoader(), site.gurl,
+                    dim(a, "tile_view_icon_size_modern", 24), bitmap -> {
+                        if (active.getAsBoolean() && icon.isAttachedToWindow()) OmniboxIcons.favicon(icon, bitmap);
+                    });
         }
-        target.addView(surface,new LinearLayout.LayoutParams(-1,-2));
+        target.addView(scroll, new LinearLayout.LayoutParams(-1, -2));
         target.setVisibility(View.VISIBLE);
     }
-    private static int dp(Context c,int n){return Math.round(c.getResources().getDisplayMetrics().density*n);}
     private MostVisitedFallback(){}
 }

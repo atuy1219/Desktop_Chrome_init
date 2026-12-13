@@ -138,8 +138,7 @@ final class NativeOmniboxPageCard {
             // Chrome computes minHeight from resource provider while binding.
             // A native basic suggestion view with two lines is at least the
             // measured height of the same-class reference row.
-            int minimum = Math.max(card.getMinimumHeight(),
-                    dimension(activity, "omnibox_suggestion_content_height", 56));
+            int minimum = Math.max(card.getMinimumHeight(), pageCardMinHeight(activity));
             card.setMinimumHeight(minimum);
             finalCard.setContentDescription(title + " " + fullUrl);
             if (builtNativeButtons) {
@@ -162,6 +161,7 @@ final class NativeOmniboxPageCard {
             TextView title, Bitmap favicon, boolean incognito, int width) {
         int edge = OmniboxIcons.pageIconSize(activity);
         int area = Math.max(edge, dimension(activity, "omnibox_suggestion_icon_area_size", 56));
+        int minimum = pageCardMinHeight(activity);
         // The R8-optimized setSuggestionDimensions can be inlined, leaving the
         // unbound SuggestionLayout's decoration area at zero. Check the real
         // geometry, not merely ImageView.VISIBLE or its minimum dimensions.
@@ -173,35 +173,42 @@ final class NativeOmniboxPageCard {
         boolean rtl = rendered.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
         int leading = rtl ? width - iconLeft - decoration.getWidth() : iconLeft;
         int titleStart = rtl ? width - titleLeft - title.getWidth() : titleLeft;
-        if (decoration.getWidth() >= edge && decoration.getHeight() >= edge
+        int decorationCenter = decoration.getHeight() / 2;
+        for (View child = decoration; child != rendered; child = (View) child.getParent()) {
+            decorationCenter += child.getTop();
+        }
+        boolean keepNativeDecoration = decoration.getWidth() >= edge && decoration.getHeight() >= edge
                 && leading >= 0 && titleStart >= leading + decoration.getWidth()
-                && titleStart >= area - dp(activity, 2)) {
-            info("favicon geometry native width=" + decoration.getWidth()
-                    + " titleStart=" + titleStart);
+                && titleStart >= area - dp(activity, 2)
+                && Math.abs(decorationCenter - rendered.getMeasuredHeight() / 2) <= dp(activity, 2);
+        if (keepNativeDecoration && rendered.getMeasuredHeight() >= minimum) {
             return new RenderedCard(rendered, decoration);
         }
 
-        // Preserve the already-working share/copy/edit row. Only compensate
-        // its missing leading decoration with a fixed-size sibling, reserving
-        // the space in the row's layout instead of covering its title.
-        decoration.setVisibility(View.GONE);
+        // SuggestionLayout overrides onMeasure and may ignore View.minimumHeight
+        // when R8 inlines its dimension binder. Enforce the mobile minimum in
+        // a normal frame; keep the original row and its typography/actions.
         FrameLayout wrapper = new FrameLayout(activity);
+        wrapper.setMinimumHeight(minimum);
         wrapper.setLayoutDirection(rendered.getLayoutDirection());
         applyChromeCardSurface(wrapper, activity, null, incognito);
         rendered.setBackground(null);
         if (nativeRow != rendered) nativeRow.setBackground(null);
-        int leadIn = dimension(activity, "omnibox_simple_card_lead_in", 16);
         FrameLayout.LayoutParams rowParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.START);
-        rowParams.setMarginStart(Math.max(0, area - Math.max(0, leadIn)));
+                Gravity.CENTER_VERTICAL | Gravity.START);
+        if (!keepNativeDecoration) {
+            decoration.setVisibility(View.GONE);
+            int leadIn = dimension(activity, "omnibox_simple_card_lead_in", 16);
+            rowParams.setMarginStart(Math.max(0, area - Math.max(0, leadIn)));
+        }
         wrapper.addView(rendered, rowParams);
+        if (keepNativeDecoration) return new RenderedCard(wrapper, decoration);
+
         ImageView icon = new ImageView(activity);
         FrameLayout.LayoutParams iconParams = new FrameLayout.LayoutParams(
-                edge, edge, Gravity.TOP | Gravity.START);
+                edge, edge, Gravity.CENTER_VERTICAL | Gravity.START);
         iconParams.setMarginStart(Math.max(0, (area - edge) / 2));
-        iconParams.topMargin = Math.max(0, (Math.max(rendered.getMeasuredHeight(),
-                dimension(activity, "omnibox_suggestion_content_height", 56)) - edge) / 2);
         wrapper.addView(icon, iconParams);
         OmniboxIcons.pageDecoration(icon, favicon, title.getCurrentTextColor());
         info("favicon geometry explicit lead-in nativeWidth=" + decoration.getWidth()
@@ -276,6 +283,12 @@ final class NativeOmniboxPageCard {
         info("native SuggestionLayout dimension binder R8-inaccessible");
     }
 
+    private static int pageCardMinHeight(Context context) {
+        // Chromium 160's mobile OmniboxResourceProvider supplies a 56dp
+        // content floor. The row may still grow with font size/line height.
+        return dimension(context, "omnibox_suggestion_content_height", 56);
+    }
+
     static int dimension(Context ctx, String name, int fallbackDp) {
         int id = id(ctx, name, "dimen");
         return id == 0
@@ -314,8 +327,7 @@ final class NativeOmniboxPageCard {
             String fullUrl, TextView urlBar, TextView title,
             boolean incognito) {
         FrameLayout wrapper = new FrameLayout(activity);
-        wrapper.setMinimumHeight(dimension(
-                activity, "omnibox_suggestion_content_height", 56));
+        wrapper.setMinimumHeight(pageCardMinHeight(activity));
         applyChromeCardSurface(wrapper, activity, reference, incognito);
         int actionWidthId = id(activity, "omnibox_suggestion_action_button_width", "dimen");
         int actionWidth = actionWidthId == 0
@@ -331,14 +343,14 @@ final class NativeOmniboxPageCard {
                 chromeRow.getPaddingBottom());
         FrameLayout.LayoutParams rowParams = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER_VERTICAL);
+                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL);
         wrapper.addView(chromeRow, rowParams);
 
         LinearLayout buttons = new LinearLayout(activity);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         FrameLayout.LayoutParams buttonsParams = new FrameLayout.LayoutParams(
-                reservedWidth, ViewGroup.LayoutParams.MATCH_PARENT,
+                reservedWidth, pageCardMinHeight(activity),
                 Gravity.END | Gravity.CENTER_VERTICAL);
 
         final String[] names = {
