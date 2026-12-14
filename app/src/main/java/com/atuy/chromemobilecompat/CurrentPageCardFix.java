@@ -282,7 +282,7 @@ final class CurrentPageCardFix {
                 session.mostVisited.setOrientation(LinearLayout.VERTICAL);
                 session.mostVisited.setVisibility(View.GONE);
                 LinearLayout.LayoutParams mp=new LinearLayout.LayoutParams(-1,-2);
-                mp.topMargin=cardGroup.getChildCount()==0?0:dp(activity,12);
+                // The Chrome 160 carousel supplies its own top/bottom padding.
                 cardGroup.addView(session.mostVisited,mp);
             }
             session.card = cardGroup;
