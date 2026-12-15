@@ -8,13 +8,10 @@ import com.atuy.chromemobilecompat.compat.XposedBridge;
 
 import io.github.libxposed.api.XposedInterface.HookHandle;
 import io.github.libxposed.api.XposedModule;
-import org.luckypray.dexkit.DexKitBridge;
-import org.luckypray.dexkit.query.matchers.MethodMatcher;
 
 import java.lang.reflect.Method;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.Map;
 
 /** Preserve ordinary web VIEW intents during startup without replaying them. */
 final class ExternalIntentCompatibility {
@@ -23,40 +20,6 @@ final class ExternalIntentCompatibility {
     private static boolean installed;
 
     private ExternalIntentCompatibility() {}
-
-    // Chrome 160.0.8195.35 has the exact flag literal inside the Android
-    // onNewIntent(Intent) override, followed by an instance (String)boolean
-    // feature lookup and the two-Intent delegate. Never guess R8 names.
-    static PatchFingerprints.Result fingerprint(DexKitBridge bridge) {
-        var matches = new ArrayList<Map<String, String>>();
-        var tabbed = bridge.getClassData(PatchFingerprints.TABBED);
-        if (tabbed == null) return PatchFingerprints.choose(matches, "Tabbed activity unavailable");
-        var owners = new java.util.HashSet<String>();
-        for (var type = tabbed; type != null && owners.add(type.getName());
-                type = type.getSuperClass()) {}
-        for (var entry : PatchFingerprints.methods(bridge, MethodMatcher.create()
-                .name("onNewIntent").paramTypes("android.content.Intent").returnType("void")
-                .usingEqStrings(FLAG))) {
-            if (!owners.contains(entry.getClassName())
-                    || !PatchFingerprints.sig(entry, false, "void", "android.content.Intent")) continue;
-            var calls = entry.getInvokes();
-            if (calls.stream().noneMatch(m -> m.getName().equals("getIntent")
-                    && PatchFingerprints.sig(m, false, "android.content.Intent"))) continue;
-            if (calls.stream().noneMatch(m -> m.getClassName().equals(entry.getClassName())
-                    && PatchFingerprints.sig(m, false, "void", "android.content.Intent",
-                            "android.content.Intent"))) continue;
-            for (var accessor : calls) {
-                if (PatchFingerprints.sig(accessor, false, "boolean", "java.lang.String")
-                        || PatchFingerprints.sig(accessor, true, "boolean", "java.lang.String")) {
-                    matches.add(Map.of("entry", entry.getDescriptor(), "accessor",
-                            accessor.getDescriptor(), "static",
-                            Boolean.toString(java.lang.reflect.Modifier.isStatic(accessor.getModifiers()))));
-                }
-            }
-        }
-        return PatchFingerprints.choose(matches,
-                "tabbed ancestor lifecycle override + exact startup flag + two-Intent delegate + unique string feature lookup");
-    }
 
     private static boolean isWebViewIntent(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())
@@ -67,7 +30,7 @@ final class ExternalIntentCompatibility {
 
     static void install(PatchRuntime runtime, XposedModule module) {
         if (installed || module == null) return;
-        var hits = runtime.resolve(ID, ExternalIntentCompatibility::fingerprint, h -> {
+        var hits = runtime.resolve(ID, PatchFingerprints::externalIntent, h -> {
             Method entry = runtime.method(h, "entry", false);
             Method accessor = runtime.method(h, "accessor", Boolean.parseBoolean(h.get("static")));
             Class<?> tabbed = runtime.type(PatchFingerprints.TABBED);
@@ -104,7 +67,9 @@ final class ExternalIntentCompatibility {
                     stack.push(tabbed.isInstance(param.thisObject)
                             && param.thisObject instanceof Activity activity
                             && !activity.isFinishing() && !activity.isDestroyed()
-                            && param.args[0] instanceof Intent intent && isWebViewIntent(intent));
+                            && param.args[0] instanceof Intent intent && isWebViewIntent(intent)
+                            && (activity.getIntent() == null || !java.util.Objects.equals(
+                                    activity.getIntent().getData(), intent.getData())));
                 }
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     var stack = scopes.get();
