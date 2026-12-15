@@ -7,6 +7,7 @@ public class FingerprintProbe {
         System.loadLibrary("dexkit");
         try (DexKitSession session = new DexKitSession(Arrays.asList(paths))) {
             var bridge = session.bridge();
+            inspect("externalIntent", PatchFingerprints::externalIntent, bridge);
             inspect("guard", PatchFingerprints::guard, bridge);
             inspect("extensions", PatchFingerprints::extensions, bridge);
             inspect("omnibox", PatchFingerprints::omnibox, bridge);
