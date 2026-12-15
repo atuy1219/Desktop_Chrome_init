@@ -285,5 +285,40 @@ final class PatchFingerprints {
         return result;
     }
 
+    // Chrome 160.0.8195.35 has the exact flag literal inside the Android
+    // onNewIntent(Intent) override, followed by an instance (String)boolean
+    // feature lookup and the two-Intent delegate. Never guess R8 names.
+    static Result externalIntent(DexKitBridge bridge) {
+        var matches = new ArrayList<Map<String, String>>();
+        var tabbed = bridge.getClassData(TABBED);
+        if (tabbed == null) return choose(matches, "Tabbed activity unavailable");
+        var owners = new java.util.HashSet<String>();
+        for (var type = tabbed; type != null && owners.add(type.getName());
+                type = type.getSuperClass()) {}
+        for (var entry : methods(bridge, MethodMatcher.create()
+                .name("onNewIntent").paramTypes("android.content.Intent").returnType("void")
+                .usingEqStrings("IgnoreNewIntentsDuringStartup"))) {
+            if (!owners.contains(entry.getClassName())
+                    || !sig(entry, false, "void", "android.content.Intent")) continue;
+            var calls = entry.getInvokes();
+            if (calls.stream().noneMatch(m -> m.getName().equals("getIntent")
+                    && m.getParamTypeNames().isEmpty()
+                    && m.getReturnTypeName().equals("android.content.Intent"))) continue;
+            if (calls.stream().noneMatch(m -> m.getClassName().equals(entry.getClassName())
+                    && sig(m, false, "void", "android.content.Intent",
+                            "android.content.Intent"))) continue;
+            for (var accessor : calls) {
+                if (sig(accessor, false, "boolean", "java.lang.String")
+                        || sig(accessor, true, "boolean", "java.lang.String")) {
+                    matches.add(Map.of("entry", entry.getDescriptor(), "accessor",
+                            accessor.getDescriptor(), "static",
+                            Boolean.toString(java.lang.reflect.Modifier.isStatic(accessor.getModifiers()))));
+                }
+            }
+        }
+        return choose(matches,
+                "tabbed ancestor lifecycle override + exact startup flag + two-Intent delegate + unique string feature lookup");
+    }
+
     private PatchFingerprints() {}
 }
