@@ -22,6 +22,7 @@ public final class ModernEntry extends XposedModule {
         processName = param.getProcessName();
         if (!TARGET.equals(processName)) return;
         XposedBridge.attach(this);
+        ExternalIntentCompatibility.installFrameworkTrace();
         PatchRuntime.setModule(getModuleApplicationInfo());
         PhoneCompatibility.setModule(this);
         try { OmniboxIcons.initialize(getModuleApplicationInfo()); }
