@@ -12,8 +12,8 @@ android {
         applicationId = "com.atuy.chromemobilecompat"
         minSdk = 29
         targetSdk = 35
-        versionCode = 47
-        versionName = "0.6.1-devtools"
+        versionCode = 49
+        versionName = "0.6.3-intent-trace"
         ndk { abiFilters += "arm64-v8a" }
     }
 

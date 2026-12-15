@@ -2,6 +2,14 @@
 
 LSPosed compatibility module for using Desktop Chrome on Android phones with mobile Chrome UI and touch behavior while retaining desktop-only features such as extensions.
 
+## 0.6.2-intent-recovery (test only)
+
+- Fix candidate for external HTTP(S) links lost when Android recreates a killed Chrome process with an existing task. Confirmed in the supplied Desktop Chrome 160.0.8195.35 (819503574) split DEX: the inherited Android `onNewIntent(Intent)` override checks `IgnoreNewIntentsDuringStartup` before the two-Intent delegate; the feature accessor is defined in base.apk.
+- Resolve the lifecycle method and feature accessor by DexKit, not by the R8 names. Only return false for that exact flag while the original tabbed activity callback is handling a distinct HTTP(S) ACTION_VIEW. Preserve the original Intent, caller handling, native queue, subsequent security checks and tab restore. No replay, timer, or system-server patch. Custom tabs and unrelated flags are not affected.
+- Check for `External URL startup: scoped feature lookup hook installed`, then reproduce and look for `External URL startup: prevented startup-only VIEW intent discard`. Neither log contains URLs.
+- Test by opening example.com, returning to the terminal, killing only the main Chrome PID (not force-stop), then opening example.org. Verify the first link opens, no duplicate tab appears, and warm/cold start and ordinary Custom Tabs remain normal. The existing module scope is unchanged (`com.android.chrome`).
+- The bytecode was inspected offline; the DexKit runtime selector and device behavior still require verification. If the fingerprint is absent or ambiguous, the patch is not installed.
+
 ## Clipboard images and Most Visited (Chrome Desktop 160)
 
 - On explicit selection, the copied-image card can open Google Lens if Chrome’s installed Lens intent protocol is identified. It shares only the chosen image with the Google app through a temporary, app-owned URI. This is not the native Omnibox image POST path.

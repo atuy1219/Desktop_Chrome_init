@@ -40,6 +40,7 @@ final class PhoneCompatibility {
     }
 
     static void install(PatchRuntime runtime) {
+        ExternalIntentCompatibility.install(runtime, module);
         readSettings();
         if (devTools && !devToolsInstalled) installDevTools(runtime);
         else if (!devTools) ChromeCompatibilityStatus.patch(PhoneFingerprints.DEVTOOLS, "無効");
